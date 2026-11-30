@@ -58,7 +58,7 @@ jobs:
         run: pytest -m smoke -v --tb=short --no-cov -n auto
 
   build-and-push:
-    name: Build and Push Development Image
+    name: Build and Push Development Images
     runs-on: ubuntu-latest
     needs: quick-tests
     if: always() && (needs.quick-tests.result == 'success' || github.event.inputs.force_build == 'true')
@@ -108,6 +108,18 @@ jobs:
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
             org.opencontainers.image.description=Self-hosted time tracking web application for projects, clients, and reports.
 
+      - name: Extract MCP metadata
+        id: meta-mcp
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.image-name.outputs.IMAGE_NAME_LOWER }}-mcp
+          flavor: latest=false
+          tags: |
+            type=raw,value=${{ steps.version.outputs.version }}
+          labels: |
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.description=MCP server for the time tracking application.
+
       - name: Inject donate-hide public key (optional)
         env:
           DONATE_HIDE_PUBLIC_KEY_PEM: ${{ secrets.DONATE_HIDE_PUBLIC_KEY_PEM }}
@@ -129,6 +141,18 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Build and push MCP Docker image
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          file: mcp_server/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta-mcp.outputs.tags }}
+          labels: ${{ steps.meta-mcp.outputs.labels }}
+          cache-from: type=gha,scope=mcp
+          cache-to: type=gha,mode=max,scope=mcp
+
       - name: Summary
         run: |
           {
@@ -136,6 +160,7 @@ jobs:
             echo ""
             echo "- Version: \`${{ steps.version.outputs.version }}\`"
             echo "- GHCR: \`${{ steps.image-name.outputs.IMAGE_NAME_LOWER }}:${{ steps.version.outputs.version }}\`"
+            echo "- MCP GHCR: \`${{ steps.image-name.outputs.IMAGE_NAME_LOWER }}-mcp:${{ steps.version.outputs.version }}\`"
             echo ""
             echo "Publish is manual only (workflow_dispatch). Select the develop branch to build the current fork."
           } >> "$GITHUB_STEP_SUMMARY"
