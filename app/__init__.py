@@ -347,6 +347,28 @@ def create_app(config=None):
 
     # Initialize extensions
     db.init_app(app)
+
+    # Clients of invoices issued from a DRAFT-… draft are notified once the issue is committed. Registered
+    # after db.init_app: teardown runs in reverse, so the session is still there.
+    from app.utils.billing_entities import send_issue_notifications
+
+    @app.teardown_request
+    def _notify_issued_invoices(exc=None):
+        # Never break the teardown chain: the session must still be removed after this
+        try:
+            if exc is None:
+                send_issue_notifications()
+        except Exception:
+            app.logger.exception("Notifications for issued invoices failed")
+
+    @app.teardown_appcontext
+    def _notify_issued_invoices_outside_requests(exc=None):
+        try:
+            if exc is None:
+                send_issue_notifications()
+        except Exception:
+            app.logger.exception("Notifications for issued invoices failed")
+
     migrate.init_app(app, db)
     login_manager.init_app(app)
     # Socket.IO: never "*". Allowlist + same-host (callable re-checked per request).
@@ -1656,10 +1678,15 @@ def create_app(config=None):
             db.create_all()
 
             # Check and migrate Task Management tables if needed
-            from app.utils.legacy_migrations import migrate_issues_table, migrate_task_management_tables
+            from app.utils.legacy_migrations import (
+                migrate_issues_table,
+                migrate_private_comment_chat_attachments,
+                migrate_task_management_tables,
+            )
 
             migrate_task_management_tables()
             migrate_issues_table()
+            migrate_private_comment_chat_attachments()
 
             # Create default admin user or demo user if it doesn't exist
             if app.config.get("DEMO_MODE"):
@@ -1754,10 +1781,15 @@ def init_database(app):
             db.create_all()
 
             # Check and migrate Task Management tables if needed
-            from app.utils.legacy_migrations import migrate_issues_table, migrate_task_management_tables
+            from app.utils.legacy_migrations import (
+                migrate_issues_table,
+                migrate_private_comment_chat_attachments,
+                migrate_task_management_tables,
+            )
 
             migrate_task_management_tables()
             migrate_issues_table()
+            migrate_private_comment_chat_attachments()
 
             # Create default admin user or demo user if it doesn't exist
             if app.config.get("DEMO_MODE"):
