@@ -15,6 +15,30 @@ from app.utils.api_responses import error_response, validation_error_response
 api_v1_invoices_bp = Blueprint("api_v1_invoices", __name__, url_prefix="/api/v1")
 
 
+def _issue_before_send_api(invoice):
+    """Issue a draft numbered by its series before it is sent; None, or the 409 / error response.
+
+    A printed number the client already has: 409 ``duplicate_printed_number`` with the details; send
+    again with ``confirm_duplicate_printed_number=<that printed number>`` to issue anyway.
+    """
+    from app.services import InvoiceService
+
+    data = request.get_json(silent=True) or {}
+    confirm = data.get("confirm_duplicate_printed_number") or request.args.get("confirm_duplicate_printed_number")
+    failed = InvoiceService().issue_before_sending(
+        invoice, actor_id=g.api_user.id, confirm_duplicate_printed=str(confirm).strip() if confirm else None
+    )
+    if not failed:
+        return None
+    number_error = failed.get("number_error")
+    if number_error is None:
+        return error_response("Could not issue the invoice", status_code=409, error_code=failed.get("error"))
+    payload = number_error.payload()
+    return error_response(
+        payload.pop("message"), error_code=payload.pop("error"), status_code=409, details=payload or None
+    )
+
+
 def _invoice_service():
     from app.services import InvoiceService
 
@@ -348,19 +372,34 @@ def set_invoice_items(invoice_id):
         is_admin=g.api_user.is_admin,
     )
     if not result.get("success"):
-        status = 403 if result.get("error") == "forbidden" else 400
-        if result.get("error") == "not_found":
+        err = result.get("error") or "unknown"
+        status = 403 if err == "forbidden" else 400
+        if err == "not_found":
             status = 404
-        if result.get("error") in ("already_invoiced", "time_entries_not_billable"):
+        if err in ("already_invoiced", "time_entries_not_billable"):
             status = 409
+        # Prefer service-built client messages (from structured fields, never str(exc)).
+        _item_messages = {
+            "not_found": "Invoice not found",
+            "forbidden": "Permission denied",
+            "invalid_status": "Only draft invoices can have line items edited",
+            "duplicate_line_id": "A line id appears more than once",
+            "validation": "Invalid quantity or unit_price",
+            "database_error": "Could not update invoice items due to a database error",
+            "already_invoiced": "One or more time entries are already invoiced",
+            "time_entries_not_billable": "One or more time entries are not billable",
+        }
+        message = result.get("message") if err in ("already_invoiced", "time_entries_not_billable") else None
+        if not isinstance(message, str) or not message.strip() or "\n" in message or "Traceback" in message:
+            message = _item_messages.get(err, "Could not update items")
         return error_response(
-            result.get("message", "Could not update items"),
+            message,
             status_code=status,
             # A line id sent twice says so: the client can fix its request
-            error_code=result.get("error") if status == 409 or result.get("error") == "duplicate_line_id" else None,
+            error_code=err if status == 409 or err == "duplicate_line_id" else None,
         )
     detail = _invoice_service().get_invoice_detail(invoice_id, user_id=g.api_user.id, is_admin=g.api_user.is_admin)
-    return jsonify({"message": result["message"], "invoice": detail.get("invoice")})
+    return jsonify({"message": "Invoice items updated", "invoice": detail.get("invoice")})
 
 
 @api_v1_invoices_bp.route("/invoices/<int:invoice_id>/pdf", methods=["GET"])
@@ -524,6 +563,9 @@ def send_invoice_peppol_api(invoice_id):
     invoice, err = _load_invoice_for_api(invoice_id)
     if err:
         return err
+    issue_err = _issue_before_send_api(invoice)
+    if issue_err:
+        return issue_err
     try:
         service = PeppolService()
         success, tx, message = service.send_invoice(invoice=invoice, triggered_by_user_id=g.api_user.id)
@@ -557,6 +599,9 @@ def send_invoice_sdi_api(invoice_id):
     invoice = Invoice.query.get(invoice_id)
     if not invoice:
         return error_response("Invoice not found", status_code=404)
+    issue_err = _issue_before_send_api(invoice)
+    if issue_err:
+        return issue_err
     try:
         service = SdiService()
         success, tx, _message = service.send_invoice(invoice=invoice, triggered_by_user_id=g.api_user.id)
@@ -595,6 +640,9 @@ def send_invoice_email_api(invoice_id):
     subject = (data.get("subject") or "").strip() or None
     custom_message = (data.get("custom_message") or data.get("message") or "").strip() or None
     email_template_id = data.get("email_template_id")
+    issue_err = _issue_before_send_api(invoice)
+    if issue_err:
+        return issue_err
 
     try:
         from app.utils.email import send_invoice_email
