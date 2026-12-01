@@ -1,0 +1,203 @@
+{% extends "base.html" %}
+{% block title %}AI assistants{% endblock %}
+
+{% macro copy_button(target_id) -%}
+<button type="button" class="btn btn-secondary btn-sm js-copy shrink-0" data-copy-target="{{ target_id }}"><i class="fas fa-copy mr-1" aria-hidden="true"></i>Copy</button>
+{%- endmacro %}
+
+{% block content %}
+<div class="container mx-auto px-4 py-8 max-w-4xl">
+    <nav class="text-sm text-text-muted-light dark:text-text-muted-dark mb-2">
+        <a href="{{ url_for('user.settings') }}" class="hover:underline">Settings</a> / AI assistants
+    </nav>
+    <div class="mb-8">
+        <h1 class="text-3xl font-bold text-gray-900 dark:text-white">Connect an AI assistant</h1>
+        <p class="text-gray-600 dark:text-gray-400 mt-2">Log time, check your week and start timers from Claude, Cursor or any assistant that supports MCP. The assistant works with your own access: your projects and your time entries, nothing else.</p>
+    </div>
+
+    {% if not mcp_url %}
+    <div class="rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-900/20 dark:border-amber-700 p-4 text-amber-900 dark:text-amber-100" data-testid="mcp-not-set-up">
+        <i class="fas fa-info-circle mr-2" aria-hidden="true"></i>MCP is not set up on this server. Ask your admin to enable it.
+    </div>
+    {% else %}
+
+    {% if new_token %}
+    <div class="rounded-lg border border-emerald-300 bg-emerald-50 dark:bg-emerald-900/20 dark:border-emerald-700 p-4 mb-6" data-testid="new-token">
+        <p class="font-semibold text-emerald-900 dark:text-emerald-100 mb-2">Your new token. Copy it now: you won't see it again.</p>
+        <div class="flex items-center gap-2">
+            <code id="new-token-value" class="flex-1 px-3 py-2 rounded bg-white dark:bg-gray-800 text-sm break-all">{{ new_token }}</code>
+            {{ copy_button('new-token-value') }}
+        </div>
+    </div>
+    {% endif %}
+
+    <section class="bg-card-light dark:bg-card-dark rounded-lg shadow-md p-6 mb-6">
+        <h2 class="text-xl font-semibold text-gray-900 dark:text-white mb-3">Server address</h2>
+        <div class="flex items-center gap-2">
+            <code id="mcp-url" class="flex-1 px-3 py-2 rounded bg-background-light dark:bg-background-dark text-sm break-all">{{ mcp_url }}</code>
+            {{ copy_button('mcp-url') }}
+        </div>
+        <p class="text-sm text-text-muted-light dark:text-text-muted-dark mt-2">You sign in once in your browser with your TimeTracker account. No tokens to copy.</p>
+    </section>
+
+    <section class="bg-card-light dark:bg-card-dark rounded-lg shadow-md p-6 mb-6">
+        <h2 class="text-xl font-semibold text-gray-900 dark:text-white mb-3">Choose your assistant</h2>
+        <div class="flex flex-wrap gap-2 mb-4" role="tablist">
+            {% for key, label in [('claude-code', 'Claude Code'), ('claude', 'Claude'), ('cursor', 'Cursor'), ('vscode', 'VS Code'), ('other', 'Other')] %}
+            <button type="button" role="tab" class="btn btn-sm js-tab {{ 'btn-primary' if loop.first else 'btn-secondary' }}" data-tab="{{ key }}" aria-selected="{{ 'true' if loop.first else 'false' }}">{{ label }}</button>
+            {% endfor %}
+        </div>
+
+        <div class="js-panel space-y-3 text-sm" data-panel="claude-code">
+            <p><span class="font-semibold">1.</span> Add the server in your terminal:</p>
+            <div class="flex items-center gap-2">
+                <code id="cmd-claude-code" class="flex-1 px-3 py-2 rounded bg-background-light dark:bg-background-dark break-all">claude mcp add --transport http timetracker {{ mcp_url }}</code>
+                {{ copy_button('cmd-claude-code') }}
+            </div>
+            <p><span class="font-semibold">2.</span> In Claude Code, type <code>/mcp</code>, pick <code>timetracker</code> and choose <strong>Authenticate</strong>.</p>
+            <p><span class="font-semibold">3.</span> A browser window opens. Check it says TimeTracker and click <strong>Approve</strong>. Done.</p>
+        </div>
+
+        <div class="js-panel space-y-3 text-sm hidden" data-panel="claude">
+            <p><span class="font-semibold">1.</span> In Claude (web or desktop app), click <strong>+</strong> and choose <strong>Add custom connector</strong>.</p>
+            <p><span class="font-semibold">2.</span> Name it <strong>TimeTracker</strong>, paste the server address and leave sign-in on <strong>Register automatically</strong>.</p>
+            <p><span class="font-semibold">3.</span> Click <strong>Connect</strong> and approve in the window that opens. Turn the connector on in a chat via <strong>+</strong> › <strong>Connectors</strong>.</p>
+        </div>
+
+        <div class="js-panel space-y-3 text-sm hidden" data-panel="cursor">
+            <a href="{{ cursor_link }}" class="btn btn-primary"><i class="fas fa-plus mr-1" aria-hidden="true"></i>Add to Cursor</a>
+            <p class="text-text-muted-light dark:text-text-muted-dark">Opens Cursor with the server filled in. Click Install, then sign in.</p>
+            <p>Or add it to <code>~/.cursor/mcp.json</code>:</p>
+            <div class="flex items-start gap-2">
+                <pre id="cursor-json" class="flex-1 px-3 py-2 rounded bg-background-light dark:bg-background-dark overflow-x-auto">{{ cursor_json }}</pre>
+                {{ copy_button('cursor-json') }}
+            </div>
+        </div>
+
+        <div class="js-panel space-y-3 text-sm hidden" data-panel="vscode">
+            <a href="{{ vscode_link }}" class="btn btn-primary"><i class="fas fa-plus mr-1" aria-hidden="true"></i>Add to VS Code</a>
+            <p class="text-text-muted-light dark:text-text-muted-dark">Opens VS Code with the server filled in. Click Install, then sign in.</p>
+        </div>
+
+        <div class="js-panel space-y-3 text-sm hidden" data-panel="other">
+            <p>Any assistant with MCP over <strong>Streamable HTTP</strong> and OAuth sign-in works. Point it at the server address above.</p>
+            <p>No OAuth support? Create a personal token below and send it as <code>Authorization: Bearer …</code></p>
+        </div>
+    </section>
+
+    <section class="bg-card-light dark:bg-card-dark rounded-lg shadow-md p-6 mb-6">
+        <h2 class="text-xl font-semibold text-gray-900 dark:text-white mb-1">What your assistant can do</h2>
+        <p class="text-sm text-text-muted-light dark:text-text-muted-dark mb-4">Your role: <strong>{{ 'Admin' if current_user.is_admin else 'Member' }}</strong></p>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-6 text-sm">
+            <ul class="space-y-2">
+                <li><i class="fas fa-check text-emerald-600 mr-2" aria-hidden="true"></i>Log time, with a preview before it saves</li>
+                <li><i class="fas fa-check text-emerald-600 mr-2" aria-hidden="true"></i>Start, stop and restart your timer</li>
+                <li><i class="fas fa-check text-emerald-600 mr-2" aria-hidden="true"></i>Show and fix your own entries</li>
+                <li><i class="fas fa-check text-emerald-600 mr-2" aria-hidden="true"></i>Sum up your week against your hours</li>
+                {% if current_user.is_admin %}
+                <li><i class="fas fa-check text-emerald-600 mr-2" aria-hidden="true"></i>Team time, clients, projects, draft invoices, expenses and reports, when you connect with an admin client</li>
+                {% endif %}
+            </ul>
+            <ul class="space-y-2 text-text-muted-light dark:text-text-muted-dark">
+                {% if not current_user.is_admin %}
+                <li><i class="fas fa-times text-red-500 mr-2" aria-hidden="true"></i>Other people's time</li>
+                <li><i class="fas fa-times text-red-500 mr-2" aria-hidden="true"></i>Invoices, rates and reports</li>
+                {% endif %}
+                <li><i class="fas fa-times text-red-500 mr-2" aria-hidden="true"></i>Sending anything to clients</li>
+                <li><i class="fas fa-times text-red-500 mr-2" aria-hidden="true"></i>Changing settings</li>
+            </ul>
+        </div>
+    </section>
+
+    <section class="bg-card-light dark:bg-card-dark rounded-lg shadow-md p-6 mb-6" data-testid="connected-apps">
+        <h2 class="text-xl font-semibold text-gray-900 dark:text-white mb-3">Connected apps</h2>
+        {% if connections %}
+        <table class="w-full text-sm">
+            <thead class="text-left text-text-muted-light dark:text-text-muted-dark">
+                <tr><th class="py-2">App</th><th class="py-2">Connected</th><th class="py-2">Last used</th><th></th></tr>
+            </thead>
+            <tbody>
+                {% for c in connections %}
+                <tr class="border-t border-border-light dark:border-border-dark">
+                    <td class="py-2 font-medium">{{ c.app_name }}</td>
+                    <td class="py-2">{{ c.connected_at|local_datetime_short if c.connected_at else '–' }}</td>
+                    <td class="py-2">{{ c.last_used_at|local_datetime_short if c.last_used_at else 'Never' }}</td>
+                    <td class="py-2 text-right">
+                        <form method="POST" action="{{ url_for('e8_ai_assistants.disconnect', application_id=c.app_id) }}">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+                            <button type="submit" class="btn btn-secondary btn-sm">Disconnect</button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% else %}
+        <p class="text-sm text-text-muted-light dark:text-text-muted-dark">No apps connected yet.</p>
+        {% endif %}
+    </section>
+
+    <section class="bg-card-light dark:bg-card-dark rounded-lg shadow-md p-6 mb-6" data-testid="personal-token">
+        <h2 class="text-xl font-semibold text-gray-900 dark:text-white mb-1">Personal token</h2>
+        <p class="text-sm text-text-muted-light dark:text-text-muted-dark mb-4">Only for assistants that can't sign in. Time tracking access only, shown once, expires in {{ token_days }} days.</p>
+        {% if tokens %}
+        <table class="w-full text-sm mb-4">
+            <thead class="text-left text-text-muted-light dark:text-text-muted-dark">
+                <tr><th class="py-2">Token</th><th class="py-2">Created</th><th class="py-2">Expires</th><th class="py-2">Last used</th><th></th></tr>
+            </thead>
+            <tbody>
+                {% for t in tokens %}
+                <tr class="border-t border-border-light dark:border-border-dark">
+                    <td class="py-2"><code>{{ t.token_prefix }}…</code></td>
+                    <td class="py-2">{{ t.created_at|local_datetime_short if t.created_at else '–' }}</td>
+                    <td class="py-2">{{ t.expires_at|local_datetime_short if t.expires_at else 'Never' }}</td>
+                    <td class="py-2">{{ t.last_used_at|local_datetime_short if t.last_used_at else 'Never' }}</td>
+                    <td class="py-2 text-right">
+                        <form method="POST" action="{{ url_for('e8_ai_assistants.revoke_token', token_id=t.id) }}">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+                            <button type="submit" class="btn btn-secondary btn-sm">Revoke</button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% endif %}
+        <form method="POST" action="{{ url_for('e8_ai_assistants.create_token') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+            <button type="submit" class="btn btn-secondary"><i class="fas fa-key mr-1" aria-hidden="true"></i>Create token</button>
+        </form>
+    </section>
+    {% endif %}
+</div>
+
+<script nonce="{{ csp_nonce() }}">
+(function () {
+    document.querySelectorAll('.js-copy').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            var el = document.getElementById(btn.dataset.copyTarget);
+            if (!el || !navigator.clipboard) { return; }
+            navigator.clipboard.writeText(el.textContent.trim()).then(function () {
+                var old = btn.innerHTML;
+                btn.textContent = 'Copied';
+                setTimeout(function () { btn.innerHTML = old; }, 1500);
+            });
+        });
+    });
+    var tabs = document.querySelectorAll('.js-tab');
+    tabs.forEach(function (tab) {
+        tab.addEventListener('click', function () {
+            tabs.forEach(function (t) {
+                var on = t === tab;
+                t.classList.toggle('btn-primary', on);
+                t.classList.toggle('btn-secondary', !on);
+                t.setAttribute('aria-selected', on ? 'true' : 'false');
+            });
+            document.querySelectorAll('.js-panel').forEach(function (p) {
+                p.classList.toggle('hidden', p.dataset.panel !== tab.dataset.tab);
+            });
+        });
+    });
+})();
+</script>
+{% endblock %}
