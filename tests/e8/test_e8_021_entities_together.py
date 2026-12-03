@@ -1,6 +1,6 @@
 """E8-021: our legal entities (billing_entities) and client legal entities (client_entities) together.
 
-The two modules do not know about each other; the invoice form shows From / Pay to, Bill to,
+The two modules do not know about each other; step 1 of a new invoice shows From / Pay to, Bill to,
 both (Bill to next to From) or neither, depending on which modules are on.
 """
 
@@ -72,9 +72,13 @@ def test_create_invoice_per_module_combination(app, authenticated_client, projec
     _modules_off(*off)
     entity, account = seller
     resp = authenticated_client.post(
-        "/invoices/create",
+        "/invoices/new",
         data={
-            "project_id": project.id,
+            "client_id": test_client.id,
+            "period": "this_month",
+            "project_ids": [project.id],
+            "projects_touched": "1",
+            "hours_layout": "none",
             "client_name": "Buyer Two S.L.",
             "due_date": (date.today() + timedelta(days=30)).strftime("%Y-%m-%d"),
             "tax_rate": "0",
