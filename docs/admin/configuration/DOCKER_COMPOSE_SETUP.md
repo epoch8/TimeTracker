@@ -112,6 +112,8 @@ All environment variables can be provided via `.env` and are consumed by the `ap
 - OIDC_ADMIN_GROUP: Optional admin group name.
 - OIDC_ADMIN_EMAILS: Optional comma-separated admin emails.
 - OIDC_POST_LOGOUT_REDIRECT_URI: Optional RP-initiated logout return URI.
+- GOOGLE_CLIENT_ID: Google OAuth client id for the Google Calendar integrations. Default: empty.
+- GOOGLE_CLIENT_SECRET: Google OAuth client secret (used with `GOOGLE_CLIENT_ID`). Default: empty.
 
 ### Security hardening
 
