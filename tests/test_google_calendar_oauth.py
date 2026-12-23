@@ -41,3 +41,30 @@ def test_config_reads_google_client_from_env(monkeypatch):
         monkeypatch.delenv("GOOGLE_CLIENT_ID")
         monkeypatch.delenv("GOOGLE_CLIENT_SECRET")
         importlib.reload(config_module)
+
+
+MANAGE_URL = "/integrations/google_calendar/manage"
+NEEDS_ADMIN = "OAuth credentials need to be configured by an administrator first."
+
+
+def test_non_admin_sees_connect_button_when_oauth_configured(authenticated_client, monkeypatch):
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "env-cid")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "env-secret")
+
+    resp = authenticated_client.get(MANAGE_URL)
+
+    assert resp.status_code == 200
+    html = resp.get_data(as_text=True)
+    assert "Connect Google Calendar" in html
+    assert NEEDS_ADMIN not in html
+    assert "env-cid" not in html
+
+
+def test_non_admin_sees_admin_notice_when_oauth_not_configured(authenticated_client, monkeypatch):
+    monkeypatch.delenv("GOOGLE_CLIENT_ID", raising=False)
+    monkeypatch.delenv("GOOGLE_CLIENT_SECRET", raising=False)
+
+    resp = authenticated_client.get(MANAGE_URL)
+
+    assert resp.status_code == 200
+    assert NEEDS_ADMIN in resp.get_data(as_text=True)
