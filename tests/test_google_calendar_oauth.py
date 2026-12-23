@@ -31,3 +31,30 @@ def test_authorization_url_has_no_pkce_challenge(connector):
 
 def test_google_client_is_part_of_the_app_config(app):
     assert {"GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"} <= set(app.config)
+
+
+MANAGE_URL = "/integrations/google_calendar/manage"
+NEEDS_ADMIN = "OAuth credentials need to be configured by an administrator first."
+
+
+def test_non_admin_sees_connect_button_when_oauth_configured(authenticated_client, monkeypatch):
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "env-cid")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "env-secret")
+
+    resp = authenticated_client.get(MANAGE_URL)
+
+    assert resp.status_code == 200
+    html = resp.get_data(as_text=True)
+    assert "Connect Google Calendar" in html
+    assert NEEDS_ADMIN not in html
+    assert "env-cid" not in html
+
+
+def test_non_admin_sees_admin_notice_when_oauth_not_configured(authenticated_client, monkeypatch):
+    monkeypatch.delenv("GOOGLE_CLIENT_ID", raising=False)
+    monkeypatch.delenv("GOOGLE_CLIENT_SECRET", raising=False)
+
+    resp = authenticated_client.get(MANAGE_URL)
+
+    assert resp.status_code == 200
+    assert NEEDS_ADMIN in resp.get_data(as_text=True)
