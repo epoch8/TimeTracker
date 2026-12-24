@@ -99,6 +99,7 @@ def register_all_blueprints(app, logger=None):
     from app.routes.custom_field_definitions import custom_field_definitions_bp
     from app.routes.custom_reports import custom_reports_bp
     from app.routes.deals import deals_bp
+    from app.routes.exchange_rates import exchange_rates_bp
     from app.routes.expense_categories import expense_categories_bp
     from app.routes.expenses import expenses_bp
     from app.routes.gamification import gamification_bp
@@ -304,6 +305,7 @@ def register_all_blueprints(app, logger=None):
     app.register_blueprint(gamification_bp)
     app.register_blueprint(expense_categories_bp)
     app.register_blueprint(billing_entities_bp)
+    app.register_blueprint(exchange_rates_bp)
     app.register_blueprint(mileage_bp)
     app.register_blueprint(per_diem_bp)
     app.register_blueprint(budget_alerts_bp)

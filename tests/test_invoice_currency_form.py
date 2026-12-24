@@ -5,14 +5,15 @@ else Settings.currency. A draft invoice can change its currency in step 1; a sen
 cannot.
 """
 
+import re
 from datetime import date
 from decimal import Decimal
 
 import pytest
-from factories import ApiTokenFactory
+from factories import ApiTokenFactory, ExpenseFactory
 
 from app import db
-from app.models import Settings
+from app.models import ProjectCost, Settings
 
 pytestmark = [pytest.mark.integration]
 
@@ -161,3 +162,25 @@ def test_currency_helpers(app, invoice):
     assert default_currency_for_client(invoice.client_id, settings) == "RUB"
     assert default_currencies_by_client(settings)[invoice.client_id] == "RUB"
     assert "RUB" in currency_choices(settings)
+
+
+@pytest.mark.parametrize("kind", ["expense", "cost", "new cost"])
+def test_saving_a_form_keeps_the_currency(app, admin_authenticated_client, project, admin_user, kind):
+    """A currency that was not in the list turned into EUR when the form was saved; a new cost is in the project's"""
+    if kind == "expense":
+        row = ExpenseFactory(user_fk=admin_user, project_fk=project, currency_code="GEL")
+        db.session.commit()
+        url = f"/expenses/{row.id}/edit"
+    elif kind == "new cost":
+        project.currency_code = "GEL"
+        db.session.commit()
+        url = f"/projects/{project.id}/costs/add"
+    else:
+        row = ProjectCost(project.id, admin_user.id, "Hosting", "services", 10, date.today(), currency_code="GEL")
+        db.session.add(row)
+        db.session.commit()
+        url = f"/projects/{project.id}/costs/{row.id}/edit"
+    html = admin_authenticated_client.get(url).get_data(as_text=True)
+    select = re.search(r'<select[^>]*name="currency_code".*?</select>', html, re.S).group(0)
+    assert re.findall(r'<option value="([A-Z]{3})"\s+selected', select) == ["GEL"]
+    assert {"CHF", "EUR", "GBP", "USD", "PLN"} <= set(re.findall(r'value="([A-Z]{3})"', select))

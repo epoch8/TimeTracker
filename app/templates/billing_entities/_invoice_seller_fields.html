@@ -29,16 +29,17 @@
             <p class="text-xs text-text-muted-light dark:text-text-muted-dark mt-1" id="payToHint">{{ _('Active accounts of the entity. Picking one sets the invoice currency.') }}</p>
         </div>
         {% if mode == 'create' %}
+        {% set number_taken = posted and posted.taken %}
         <div class="min-w-0 md:col-span-6" id="invoiceNumberRow">
             {% set series_mode = 'create' %}{% set series_invoice = None %}{% set series_draft = None %}
             {% include 'invoices/_series_number.html' %}
             <div data-legacy-number>
             <label for="invoice_number" class="form-label">{{ _('Number') }}</label>
-            <input type="text" name="invoice_number" id="invoice_number" value="{{ posted.number if posted else '' }}" class="form-input text-base min-h-[44px]{% if posted %} border-red-500{% endif %}"{% if posted %} data-touched="1" aria-invalid="true"{% endif %} aria-describedby="numberTaken">
+            <input type="text" name="invoice_number" id="invoice_number" value="{{ posted.number if posted else '' }}" class="form-input text-base min-h-[44px]{% if number_taken %} border-red-500{% endif %}"{% if posted and posted.number_typed %} data-touched="1"{% endif %}{% if number_taken %} aria-invalid="true"{% endif %} aria-describedby="numberTaken">
             <input type="hidden" name="invoice_number_preview" id="invoice_number_preview" value="{{ posted.preview if posted else '' }}">
             {# A taken number: the error after submit, or a warning as soon as the entity's next number is taken #}
-            <div id="numberTaken" role="alert" class="{% if not posted %}hidden {% endif %}mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-red-300 dark:border-red-700 bg-red-50 dark:bg-red-900/20 px-3 py-2 text-sm text-red-700 dark:text-red-300">
-                <span id="numberTakenText">{% if posted %}{{ _('Number already taken by %(invoice)s', invoice=[posted.taken.number, posted.taken.client, posted.taken.date] | select | join(' · ')) }}{% endif %}</span>
+            <div id="numberTaken" role="alert" class="{% if not number_taken %}hidden {% endif %}mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-red-300 dark:border-red-700 bg-red-50 dark:bg-red-900/20 px-3 py-2 text-sm text-red-700 dark:text-red-300">
+                <span id="numberTakenText">{% if number_taken %}{{ _('Number already taken by %(invoice)s', invoice=[posted.taken.number, posted.taken.client, posted.taken.date] | select | join(' · ')) }}{% endif %}</span>
                 <button type="button" id="useNextFree" class="font-medium underline{% if not (posted and posted.next_free) %} hidden{% endif %}" data-number="{{ posted.next_free if posted else '' }}">{% if posted and posted.next_free %}{{ _('Use next free: %(number)s', number=posted.next_free) }}{% endif %}</button>
             </div>
             <p class="text-xs text-text-muted-light dark:text-text-muted-dark mt-1">{{ _("From the entity's number format. You can edit it.") }}</p>
@@ -58,7 +59,7 @@
         </div>
     </div>
 </div>
-<script type="application/json" id="billingEntityData" nonce="{{ csp_nonce() }}">{{ {'entities': billing_entity_data, 'byClient': billing_entity_by_client, 'projectClients': billing_project_clients or {}, 'lastByClient': billing_last_by_client or {}, 'posted': (posted or None) if mode == 'create' else None} | tojson }}</script>
+<script type="application/json" id="billingEntityData" nonce="{{ csp_nonce() }}">{{ {'entities': billing_entity_data, 'byClient': billing_entity_by_client, 'projectClients': billing_project_clients or {}, 'lastByClient': billing_last_by_client or {}, 'posted': posted or None, 'settingsTaxRate': (settings.tax_rate or 0) | string} | tojson }}</script>
 <script nonce="{{ csp_nonce() }}">
 document.addEventListener('DOMContentLoaded', function () {
     var block = document.getElementById('billingSellerBlock');
@@ -86,9 +87,15 @@ document.addEventListener('DOMContentLoaded', function () {
     // Terms come from the client's latest invoice and are filled by the form's own script; notes have no default
     var defaultFields = ['vat_category', 'tax_rate', 'vat_exemption_code', 'vat_exemption_reason'];
     var touched = {};
+    // A form that came back with an error: only what differs from the defaults of its From was typed by hand
+    function changedByHand(id, value) {
+        var d = ((entities[posted.entity_id] || {}).defaults || {})[id] || '';
+        if (id === 'tax_rate') return Number(value) !== Number(d === '' ? data.settingsTaxRate : d);
+        return value !== d;
+    }
     defaultFields.forEach(function (id) {
         var el = document.getElementById(id);
-        if (posted) touched[id] = true;
+        if (posted && el) touched[id] = changedByHand(id, el.value);
         if (el) el.addEventListener('input', function () { touched[id] = true; });
         if (el) el.addEventListener('change', function () { touched[id] = true; });
     });
@@ -200,7 +207,8 @@ document.addEventListener('DOMContentLoaded', function () {
             accountSel.appendChild(o);
         });
         var pick = accountById(e, wanted);
-        if (!pick || (!keepCurrent && cur && pick.currency !== cur)) {
+        // "No payment details" that came back with an error stays: it was chosen
+        if (!(keepCurrent && posted) && (!pick || (!keepCurrent && cur && pick.currency !== cur))) {
             var inCurrency = accounts.filter(function (a) { return !cur || a.currency === cur; });
             pick = inCurrency.length === 1 ? inCurrency[0] : null;
         }

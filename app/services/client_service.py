@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 from app import db
 from app.models import Client
 from app.repositories import ClientRepository
+from app.services.project_currency_service import ProjectCurrencyService
 from app.utils.db import safe_commit
 
 
@@ -16,6 +17,7 @@ class ClientService:
 
     def __init__(self):
         self.client_repo = ClientRepository()
+        self.currency_service = ProjectCurrencyService()
 
     def get_by_id(self, client_id: int) -> Optional[Client]:
         """
@@ -45,6 +47,7 @@ class ClientService:
         address: Optional[str] = None,
         default_hourly_rate: Optional[Decimal] = None,
         custom_fields: Optional[Dict[str, Any]] = None,
+        currency_code: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Create a new client.
@@ -57,6 +60,10 @@ class ClientService:
         if existing:
             return {"success": False, "message": "A client with this name already exists", "error": "duplicate_client"}
 
+        currency_error = self.currency_service.code_error(currency_code)
+        if currency_error:
+            return currency_error
+
         # Create client
         client = self.client_repo.create(
             name=name,
@@ -67,6 +74,7 @@ class ClientService:
             default_hourly_rate=default_hourly_rate,
             custom_fields=custom_fields,
             created_by=created_by,
+            currency_code=currency_code,
         )
 
         if not safe_commit("create_client", {"name": name, "created_by": created_by}):
@@ -83,12 +91,18 @@ class ClientService:
         Update a client.
 
         Returns:
-            dict with 'success', 'message', and 'client' keys
+            dict with 'success', 'message', 'client' and 'warnings' keys
         """
         client = self.client_repo.get_by_id(client_id)
 
         if not client:
             return {"success": False, "message": "Client not found", "error": "not_found"}
+
+        if "currency_code" in kwargs:
+            currency_error = self.currency_service.client_change_error(client, kwargs["currency_code"])
+            if currency_error:
+                return currency_error
+        currency_before = client.currency_code
 
         # Update fields
         self.client_repo.update(client, **kwargs)
@@ -100,7 +114,10 @@ class ClientService:
                 "error": "database_error",
             }
 
-        return {"success": True, "message": "Client updated successfully", "client": client}
+        warnings = []
+        if client.currency_code and not currency_before:
+            warnings = self.currency_service.first_fill_warnings(client.currency_code, client)
+        return {"success": True, "message": "Client updated successfully", "client": client, "warnings": warnings}
 
     def get_active_clients(self) -> List[Client]:
         """Get all active clients"""

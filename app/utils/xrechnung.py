@@ -159,6 +159,7 @@ def _invoice_with_buyer_reference(invoice: Any, buyer_reference: str) -> Any:
         "issue_date",
         "due_date",
         "currency_code",
+        "fx_rates",
         "subtotal",
         "tax_rate",
         "tax_amount",

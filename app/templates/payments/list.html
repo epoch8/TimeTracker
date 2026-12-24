@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "invoices/_number_label.html" import number_label %}
-{% from "components/cards.html" import currency_amounts %}
+{% from "components/cards.html" import currency_amounts_with_symbol %}
 {% from "components/ui.html" import page_header, breadcrumb_nav, button, filter_badge %}
 
 {% block content %}
@@ -15,7 +15,7 @@
     breadcrumbs=breadcrumbs,
     actions_html=''
         + '<div class="flex gap-2">'
-        +   '<a href="' + url_for("payments.export_payments_excel", status=filters.status, method=filters.method, date_from=filters.date_from, date_to=filters.date_to) + '" class="bg-green-600 text-white px-4 py-2 rounded-lg hover:bg-green-700 inline-flex items-center"><i class="fas fa-file-excel mr-2"></i>Export to Excel</a>'
+        +   '<a href="' + url_for("payments.export_payments_excel", status=filters.status, method=filters.method, date_from=filters.date_from, date_to=filters.date_to, currency=summary.total.chosen) + '" class="bg-green-600 text-white px-4 py-2 rounded-lg hover:bg-green-700 inline-flex items-center"><i class="fas fa-file-excel mr-2"></i>Export to Excel</a>'
         +   '<a href="' + url_for("payments.create_payment") + '" class="btn btn-primary"><i class="fas fa-plus mr-2"></i>Record Payment</a>'
         + '</div>'
 ) }}
@@ -28,18 +28,20 @@
         </div>
         <div class="bg-card-light dark:bg-card-dark p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm">
             <h3 class="text-sm font-medium text-gray-500 dark:text-gray-400">{{ _('Total Amount') }}</h3>
-            <p class="text-2xl font-bold text-green-600 dark:text-green-400 mt-2">{% if summary.by_currency|length > 1 %}{{ currency_amounts(summary.by_currency, 'total_amount') }}{% else %}{{ currency|currency_symbol }}{{ "%.2f"|format(summary.total_amount) }}{% endif %}</p>
+            <p class="text-2xl font-bold text-green-600 dark:text-green-400 mt-2">{{ currency_amounts_with_symbol(summary.by_currency, 'total_amount', currency, summary.total) }}</p>
         </div>
         <div class="bg-card-light dark:bg-card-dark p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm">
             <h3 class="text-sm font-medium text-gray-500 dark:text-gray-400">Completed</h3>
             <p class="text-2xl font-bold text-blue-600 dark:text-blue-400 mt-2">{{ summary.completed_count }}</p>
-            <p class="text-sm text-gray-500 dark:text-gray-400 mt-1">{% if summary.by_currency|length > 1 %}{{ currency_amounts(summary.by_currency, 'completed_amount', line_class='text-sm') }}{% else %}{{ currency|currency_symbol }}{{ "%.2f"|format(summary.completed_amount) }}{% endif %}</p>
+            <p class="text-sm text-gray-500 dark:text-gray-400 mt-1">{{ currency_amounts_with_symbol(summary.by_currency, 'completed_amount', currency, summary.total, 'text-sm') }}</p>
         </div>
         <div class="bg-card-light dark:bg-card-dark p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm">
             <h3 class="text-sm font-medium text-gray-500 dark:text-gray-400">{{ _('Gateway Fees') }}</h3>
-            <p class="text-2xl font-bold text-red-600 dark:text-red-400 mt-2">{% if summary.by_currency|length > 1 %}{{ currency_amounts(summary.by_currency, 'total_fees') }}{% else %}{{ currency|currency_symbol }}{{ "%.2f"|format(summary.total_fees) }}{% endif %}</p>
+            <p class="text-2xl font-bold text-red-600 dark:text-red-400 mt-2">{{ currency_amounts_with_symbol(summary.by_currency, 'total_fees', currency, summary.total) }}</p>
         </div>
     </div>
+
+    {% with total = summary.total %}{% include 'components/_currency_total.html' %}{% endwith %}
 
     <!-- Filters -->
     <div class="bg-card-light dark:bg-card-dark p-4 rounded-xl border border-border-light dark:border-border-dark shadow-sm mb-6">
@@ -51,6 +53,7 @@
         </div>
         <div id="filterBody">
         <form method="GET" class="grid grid-cols-1 md:grid-cols-5 gap-4" data-filter-form>
+            {% if summary.total.chosen %}<input type="hidden" name="currency" value="{{ summary.total.chosen }}" data-not-a-filter>{% endif %}
             <div>
                 <label for="status" class="form-label">Status</label>
                 <select name="status" id="status" class="form-input">
@@ -80,7 +83,7 @@
             </div>
             <div class="flex items-end col-span-full justify-end gap-2">
                 <button type="submit" class="bg-primary hover:bg-primary-dark text-white px-4 py-2 rounded-lg">Filter</button>
-                <a href="{{ url_for('payments.list_payments') }}" class="bg-gray-500 hover:bg-gray-600 text-white px-4 py-2 rounded-lg">Clear</a>
+                <a href="{{ url_for('payments.list_payments', currency=summary.total.chosen) }}" class="bg-gray-500 hover:bg-gray-600 text-white px-4 py-2 rounded-lg">Clear</a>
             </div>
         </form>
         </div>
@@ -93,7 +96,7 @@
                 {{ payments|length }} payment{{ 's' if payments|length != 1 else '' }} found
             </h3>
             <div class="flex items-center gap-2">
-                <a href="{{ url_for('payments.export_payments_excel', status=filters.status, method=filters.method, date_from=filters.date_from, date_to=filters.date_to) }}"
+                <a href="{{ url_for('payments.export_payments_excel', status=filters.status, method=filters.method, date_from=filters.date_from, date_to=filters.date_to, currency=summary.total.chosen) }}"
                    class="px-3 py-1.5 text-sm bg-background-light dark:bg-background-dark rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors inline-flex items-center export-btn"
                    title="{{ _('Export to Excel') }}"
                    onclick="showExportLoading(this); return true;">
@@ -148,11 +151,11 @@
                             </td>
                             <td class="p-4 table-number" data-label="{{ _('Amount') }}">
                                 <span class="font-semibold text-green-600 dark:text-green-400">
-                                    {{ payment.amount }} {{ payment.currency or 'EUR' }}
+                                    {{ payment.amount }} {{ payment.currency_code }}
                                 </span>
                                 {% if payment.gateway_fee %}
                                 <div class="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                                    Fee: {{ payment.gateway_fee }} {{ payment.currency or 'EUR' }}
+                                    Fee: {{ payment.gateway_fee }} {{ payment.currency_code }}
                                 </div>
                                 {% endif %}
                             </td>

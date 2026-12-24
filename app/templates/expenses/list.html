@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "components/ui.html" import page_header, breadcrumb_nav, button, filter_badge %}
+{% from "components/cards.html" import currency_amounts_formatted %}
 
 {% block content %}
 {% set breadcrumbs = [
@@ -38,10 +39,10 @@
         <div class="flex items-center justify-between">
             <div>
                 <p class="text-sm text-gray-600 dark:text-gray-400">Total Amount</p>
-                <p class="text-2xl font-bold">{{ total_amount|format_currency(currency) }}</p>
+                <p class="text-2xl font-bold">{{ currency_amounts_formatted(total_by_currency, 'total_amount', currency) }}</p>
             </div>
             <div class="text-green-500 text-3xl">
-                <i class="fas {{ currency|currency_icon }}"></i>
+                <i class="fas {{ (total_by_currency|first if total_by_currency|length == 1 else currency)|currency_icon }}"></i>
             </div>
         </div>
     </div>

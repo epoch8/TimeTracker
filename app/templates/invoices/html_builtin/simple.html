@@ -132,6 +132,7 @@
   {% if tax_amount %}<tr><td class="muted">VAT {{ qty(tax_rate) }}%</td><td>{{ money(tax_amount) }}</td></tr>{% endif %}
   {% endif %}
   <tr class="grand"><td>Total due</td><td>{{ currency }} {{ money(total) }}</td></tr>
+  {% for line in rate_lines %}<tr><td class="muted" colspan="2">Exchange rate: {{ line.text }}{% if line.day %} ({{ doc_date(line.day) }}){% endif %}</td></tr>{% endfor %}
 </table>
 
 <div class="bottom">

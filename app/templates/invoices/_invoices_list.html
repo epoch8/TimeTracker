@@ -9,7 +9,7 @@
             {{ _invoice_count }} invoice{{ 's' if _invoice_count != 1 else '' }} found
         </h3>
         <div class="flex items-center gap-2">
-            <a href="{{ url_for('invoices.export_invoices_excel', project_id=_list_project_id) }}"
+            <a href="{{ url_for('invoices.export_invoices_excel', project_id=_list_project_id, currency=(pagination_url_params|default({})).get('currency')) }}"
                class="btn btn-sm bg-background-light dark:bg-background-dark hover:bg-gray-100 dark:hover:bg-gray-700 export-btn"
                title="{{ _('Export to Excel') }}"
                onclick="showExportLoading(this); return true;">

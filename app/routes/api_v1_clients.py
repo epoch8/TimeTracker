@@ -5,11 +5,17 @@ Routes under /api/v1/clients.
 
 from flask import Blueprint, current_app, g, jsonify, request
 from flask_login import current_user
+from marshmallow import EXCLUDE, ValidationError
 
 from app.models import Client
-from app.routes.api_v1_common import _require_module_enabled_for_api
+from app.routes.api_v1_common import CONVERSION_ERRORS, _require_module_enabled_for_api
 from app.utils.api_auth import authenticate_token, extract_token_from_request, require_api_token
-from app.utils.api_responses import error_response, forbidden_response, validation_error_response
+from app.utils.api_responses import (
+    error_response,
+    forbidden_response,
+    handle_validation_error,
+    validation_error_response,
+)
 
 api_v1_clients_bp = Blueprint("api_v1_clients", __name__, url_prefix="/api/v1")
 
@@ -69,6 +75,7 @@ def create_client():
         return blocked
     from decimal import Decimal
 
+    from app.schemas import ClientCreateSchema
     from app.services import ClientService
 
     data = request.get_json() or {}
@@ -77,6 +84,10 @@ def create_client():
             errors={"name": ["Client name is required"]},
             message="Client name is required",
         )
+    try:
+        currency = ClientCreateSchema(only=["currency_code"], unknown=EXCLUDE).load(data)
+    except ValidationError as err:
+        return handle_validation_error(err)
     client_service = ClientService()
     result = client_service.create_client(
         name=data["name"],
@@ -87,6 +98,7 @@ def create_client():
         address=data.get("address"),
         default_hourly_rate=Decimal(str(data["default_hourly_rate"])) if data.get("default_hourly_rate") else None,
         custom_fields=data.get("custom_fields"),
+        **currency,
     )
     if not result.get("success"):
         return error_response(result.get("message", "Could not create client"), status_code=400)
@@ -209,6 +221,8 @@ def post_client_invoice_unbilled(client_id):
     result = InvoiceService().create_client_unbilled_invoice(client_id, acting_user_id=user.id)
     if not result.get("success"):
         err = result.get("error", "unknown")
+        if err in CONVERSION_ERRORS:
+            return error_response(result["message"], status_code=409, error_code=err, details=result["details"])
         # Fixed messages only — never echo service/exception text to clients
         if result.get("message") and err not in (
             "not_found",
@@ -262,6 +276,7 @@ def update_client_api(client_id):
         return blocked
     from decimal import Decimal
 
+    from app.schemas import ClientUpdateSchema
     from app.services import ClientService
     from app.utils.api_object_auth import require_client_access
 
@@ -278,6 +293,11 @@ def update_client_api(client_id):
         allowed["default_hourly_rate"] = Decimal(str(data["default_hourly_rate"]))
     if data.get("custom_fields") is not None:
         allowed["custom_fields"] = data["custom_fields"]
+    if "currency_code" in data:
+        try:
+            allowed.update(ClientUpdateSchema(only=["currency_code"], unknown=EXCLUDE).load(data))
+        except ValidationError as err:
+            return handle_validation_error(err)
     if not allowed:
         return validation_error_response(
             errors={"body": ["No updatable fields provided"]},
@@ -285,6 +305,11 @@ def update_client_api(client_id):
         )
     result = ClientService().update_client(client_id, g.api_user.id, **allowed)
     if not result.get("success"):
+        if result.get("error") == "currency_change_blocked":
+            return error_response(result["message"], error_code="currency_change_blocked", status_code=409)
         status = 404 if result.get("error") == "not_found" else 400
         return error_response(result.get("message", "Could not update client"), status_code=status)
-    return jsonify({"message": "Client updated successfully", "client": result["client"].to_dict()})
+    response = {"message": "Client updated successfully", "client": result["client"].to_dict()}
+    if result["warnings"]:
+        response["warnings"] = result["warnings"]
+    return jsonify(response)

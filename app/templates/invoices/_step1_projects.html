@@ -1,6 +1,9 @@
 {# Step 1: the client's projects, each with its hours in the period. Rendered again by
    invoices.step_one_summary when the client, the period or the selection changes. #}
 <div id="stepOneProjectList" data-primary="{{ primary_id }}">
+    {# The period of these hours: shown again when a wrong one is posted #}
+    <input type="hidden" name="shown_start" value="{{ selection.period.start.isoformat() if selection.period.start else '' }}">
+    <input type="hidden" name="shown_end" value="{{ selection.period.end.isoformat() if selection.period.end else '' }}">
     {% if summary.projects %}
     <fieldset>
         <legend class="form-label">{{ _('Projects') }}</legend>

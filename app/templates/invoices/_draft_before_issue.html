@@ -1,9 +1,21 @@
 {# Before you issue: only what needs attention, each with a link to its block #}
-{% set attention = zero_rate_lines|length + running_entries|length + (1 if new_entries else 0) + pending_expenses|length + non_billable_items|length + not_logged|length + missing_receipts|length + missing_bills|length %}
+{% set attention = zero_rate_lines|length + running_entries|length + (1 if new_entries else 0) + pending_expenses|length + non_billable_items|length + not_logged|length + missing_receipts|length + missing_bills|length + not_converted_texts|length + corrected_rates|length %}
 {% if attention %}
 <section id="beforeIssue" class="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-xl p-4 text-sm text-amber-900 dark:text-amber-100">
     <h2 class="font-semibold mb-2">{{ ngettext('Before you issue · %(num)d thing to look at', 'Before you issue · %(num)d things to look at', attention) }}</h2>
     <ul class="space-y-1">
+        {% for text in not_converted_texts %}
+        <li class="flex justify-between gap-4" data-warning="other-currency">
+            <span><i class="fas fa-exclamation-triangle mr-1"></i>{{ text }}</span>
+            {% if step_one_url %}<a href="{{ step_one_url }}?renew_rates=1#stepOneRates" class="underline whitespace-nowrap">{{ _('Convert them') }}</a>{% endif %}
+        </li>
+        {% endfor %}
+        {% for rate in corrected_rates %}
+        <li class="flex justify-between gap-4" data-warning="corrected-rate">
+            <span><i class="fas fa-exclamation-triangle mr-1"></i>{{ _('The rate of %(day)s is now %(rate)s; this draft uses %(kept)s.', day=rate.day|format_date, rate=rate.text, kept=rate.kept) }}</span>
+            {% if step_one_url %}<a href="{{ step_one_url }}?renew_rates=1#stepOneRates" class="underline whitespace-nowrap">{{ _('Use this rate') }}</a>{% endif %}
+        </li>
+        {% endfor %}
         {% for item in zero_rate_lines %}
         <li class="flex justify-between gap-4" data-warning="zero-rate">
             <span><i class="fas fa-exclamation-triangle mr-1"></i>{{ _('"%(line)s" is billed at a rate of 0.', line=item.description|truncate(60)) }}</span>

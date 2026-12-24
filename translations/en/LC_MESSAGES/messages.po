@@ -2287,6 +2287,18 @@ msgstr ""
 msgid "Could not create credit note."
 msgstr ""
 
+#: app/services/credit_note_service.py
+msgid "This invoice is cancelled, so it cannot be credited in full."
+msgstr "This invoice is cancelled, so it cannot be credited in full."
+
+#: app/services/credit_note_service.py
+msgid "This invoice already has a credit note. Credit the rest with a note for a fixed amount."
+msgstr "This invoice already has a credit note. Credit the rest with a note for a fixed amount."
+
+#: app/services/credit_note_service.py
+msgid "The total of this invoice is less than zero, so it cannot be credited in full."
+msgstr "The total of this invoice is less than zero, so it cannot be credited in full."
+
 #: app/routes/credit_notes.py:149
 msgid "Credit note is already issued."
 msgstr ""
@@ -25388,13 +25400,6 @@ msgstr ""
 msgid "Back to step 1?"
 msgstr ""
 
-#: app/templates/invoices/_draft_header.html:72
-#, python-format
-msgid ""
-"%(hours)s h on this draft go back to Unbilled and are collected again "
-"from the new period and projects."
-msgstr ""
-
 #: app/templates/invoices/_draft_header.html:74
 #, python-format
 msgid "Hours lines are rebuilt: your edits to %(num)d line are lost:"
@@ -25412,12 +25417,6 @@ msgstr ""
 msgid ""
 "Entries you took off with × are collected again if they fall in the new "
 "period."
-msgstr ""
-
-#: app/templates/invoices/_draft_header.html:83
-msgid ""
-"With another period or other projects, expenses and costs are collected "
-"again too; cost lines are rebuilt."
 msgstr ""
 
 #: app/templates/invoices/_draft_header.html:86
@@ -29634,6 +29633,10 @@ msgstr ""
 #: app/templates/main/help.html:432
 msgid "Tax calculations"
 msgstr ""
+
+#: app/templates/main/help.html:433
+msgid "Conversion from other currencies (Admin → Exchange rates)"
+msgstr "Conversion from other currencies (Admin → Exchange rates)"
 
 #: app/templates/main/help.html:436
 msgid "Time Integration"
@@ -38244,18 +38247,6 @@ msgstr "No open invoice balances."
 msgid "Project costs in other currencies are not included:"
 msgstr "Project costs in other currencies are not included:"
 
-#: app/services/credit_note_service.py
-msgid "This invoice is cancelled, so it cannot be credited in full."
-msgstr "This invoice is cancelled, so it cannot be credited in full."
-
-#: app/services/credit_note_service.py
-msgid "This invoice already has a credit note. Credit the rest with a note for a fixed amount."
-msgstr "This invoice already has a credit note. Credit the rest with a note for a fixed amount."
-
-#: app/services/credit_note_service.py
-msgid "The total of this invoice is less than zero, so it cannot be credited in full."
-msgstr "The total of this invoice is less than zero, so it cannot be credited in full."
-
 #: app/services/payment_service.py:88
 #, python-format
 msgid "The invoice is in %(invoice)s and the payment is in %(payment)s. Correct the invoice into %(payment)s and check its prices; or record the amount in %(invoice)s and mention %(payment)s in the notes."
@@ -38326,5 +38317,428 @@ msgstr[0] "Skipped %(num)d payment (no permission)"
 msgstr[1] "Skipped %(num)d payments (no permission)"
 
 #: app/templates/reports/project_report.html:62
+#: app/templates/reports/unpaid_hours_report.html:57
 msgid "Some amounts are not shown: you do not have access to the rates of those projects."
 msgstr "Some amounts are not shown: you do not have access to the rates of those projects."
+
+#: app/templates/admin/exchange_rates.html:4
+#: app/templates/admin/exchange_rates.html:12
+#: app/templates/admin/exchange_rates.html:14
+msgid "Exchange rates"
+msgstr "Exchange rates"
+
+#: app/templates/admin/exchange_rates.html:13
+msgid "Rates by date, entered by hand or fetched from a central bank"
+msgstr "Rates by date, entered by hand or fetched from a central bank"
+
+#: app/templates/admin/exchange_rates.html:23
+msgid "Add or correct a rate"
+msgstr "Add or correct a rate"
+
+#: app/templates/admin/exchange_rates.html:24
+msgid "The rate is how much of the second currency one unit of the first one costs. It wins over the rate of a bank."
+msgstr "The rate is how much of the second currency one unit of the first one costs. It wins over the rate of a bank."
+
+#: app/templates/admin/exchange_rates.html:30
+#, python-format
+msgid "You entered: 1 %(base)s = %(rate)s %(quote)s for %(day)s."
+msgstr "You entered: 1 %(base)s = %(rate)s %(quote)s for %(day)s."
+
+#: app/templates/admin/exchange_rates.html:34
+msgid "One unit of"
+msgstr "One unit of"
+
+#: app/templates/admin/exchange_rates.html:35
+msgid "Costs in"
+msgstr "Costs in"
+
+#: app/templates/admin/exchange_rates.html:40
+msgid "Save rate"
+msgstr "Save rate"
+
+#: app/templates/admin/exchange_rates.html:41
+msgid "Save anyway"
+msgstr "Save anyway"
+
+#: app/templates/admin/exchange_rates.html:47
+msgid "Rates of a central bank"
+msgstr "Rates of a central bank"
+
+#: app/templates/admin/exchange_rates.html:49
+#, python-format
+msgid "Missing rates are fetched from %(bank)s, which publishes them in %(currency)s."
+msgstr "Missing rates are fetched from %(bank)s, which publishes them in %(currency)s."
+
+#: app/templates/admin/exchange_rates.html:49
+msgid "Off: nothing is fetched, rates are entered by hand."
+msgstr "Off: nothing is fetched, rates are entered by hand."
+
+#: app/templates/admin/exchange_rates.html:53
+msgid "Bank code"
+msgstr "Bank code"
+
+#: app/templates/admin/exchange_rates.html:53
+msgid "A bank listed at frankfurter.dev, for example ECB. Leave empty to turn it off. Only currency codes, the bank and the date, or the first and last date of a report, are sent there."
+msgstr "A bank listed at frankfurter.dev, for example ECB. Leave empty to turn it off. Only currency codes, the bank and the date, or the first and last date of a report, are sent there."
+
+#: app/templates/admin/exchange_rates.html:54
+msgid "Save bank"
+msgstr "Save bank"
+
+#: app/templates/admin/exchange_rates.html:66
+#: app/templates/admin/exchange_rates.html:76
+msgid "Reverse"
+msgstr "Reverse"
+
+#: app/templates/admin/exchange_rates.html:78
+msgid "Entered by hand"
+msgstr "Entered by hand"
+
+#: app/templates/admin/exchange_rates.html:79
+#, python-format
+msgid "rate of %(day)s"
+msgstr "rate of %(day)s"
+
+#: app/templates/admin/exchange_rates.html:82
+#, python-format
+msgid "Correct the rate %(rate)s"
+msgstr "Correct the rate %(rate)s"
+
+#: app/templates/admin/exchange_rates.html:88
+msgid "Exchange rates pagination"
+msgstr "Exchange rates pagination"
+
+#: app/templates/admin/exchange_rates.html:90
+msgid "No exchange rates yet"
+msgstr "No exchange rates yet"
+
+#: app/templates/admin/exchange_rates.html:90
+msgid "Enter the first rate above, or choose a central bank."
+msgstr "Enter the first rate above, or choose a central bank."
+
+#: app/routes/exchange_rates.py:79
+msgid "Could not save the exchange rate"
+msgstr "Could not save the exchange rate"
+
+#: app/routes/exchange_rates.py:90
+msgid "Could not save the bank"
+msgstr "Could not save the bank"
+
+#: app/services/currency_service.py:135
+msgid "Enter the three letters of a currency, for example USD."
+msgstr "Enter the three letters of a currency, for example USD."
+
+#: app/services/currency_service.py:137
+msgid "Enter another currency than the first one."
+msgstr "Enter another currency than the first one."
+
+#: app/services/currency_service.py:146
+#, python-format
+msgid "This differs by more than 10%% from the rate of %(day)s: %(rate)s."
+msgstr "This differs by more than 10%% from the rate of %(day)s: %(rate)s."
+
+#: app/services/currency_service.py:179
+msgid "Rates are no longer fetched. Enter them by hand."
+msgstr "Rates are no longer fetched. Enter them by hand."
+
+#: app/services/currency_service.py:182
+msgid "The source does not list this bank or did not answer. Check the code and try again."
+msgstr "The source does not list this bank or did not answer. Check the code and try again."
+
+#: app/services/currency_service.py:185
+#, python-format
+msgid "Missing rates are now fetched from %(bank)s."
+msgstr "Missing rates are now fetched from %(bank)s."
+
+#: app/services/currency_service.py:220
+msgid "Enter a date."
+msgstr "Enter a date."
+
+#: app/services/currency_service.py:222
+msgid "The date is in the future: its rate is not known yet."
+msgstr "The date is in the future: its rate is not known yet."
+
+#: app/services/currency_service.py:224
+msgid "Enter a number greater than 0 and below 10,000,000,000."
+msgstr "Enter a number greater than 0 and below 10,000,000,000."
+
+#: app/services/currency_service.py:229
+#, python-format
+msgid "There is already a rate for %(day)s: %(rate)s."
+msgstr "There is already a rate for %(day)s: %(rate)s."
+
+#: app/services/currency_service.py:251
+msgid "Somebody saved a rate for this day at the same moment. Check it and try again."
+msgstr "Somebody saved a rate for this day at the same moment. Check it and try again."
+
+#: app/services/currency_service.py:253
+#, python-format
+msgid "Exchange rate saved: %(rate)s"
+msgstr "Exchange rate saved: %(rate)s"
+
+#: app/services/project_currency_service.py:32
+msgid "Currency must be a known code of three letters, for example USD."
+msgstr "Currency must be a known code of three letters, for example USD."
+
+#: app/services/project_currency_service.py:60
+#, python-format
+msgid "This project already has hours or documents, so its currency (%(currency)s) cannot be changed. Create a new project for work in another currency."
+msgstr "This project already has hours or documents, so its currency (%(currency)s) cannot be changed. Create a new project for work in another currency."
+
+#: app/services/project_currency_service.py:87
+msgid "This client already has hours or documents, so its currency cannot be changed. Set the currency on the project instead."
+msgstr "This client already has hours or documents, so its currency cannot be changed. Set the currency on the project instead."
+
+#: app/services/project_currency_service.py:125
+#, python-format
+msgid "%(num)d unbilled expense or cost is in %(currency)s. Check its currency."
+msgid_plural "%(num)d unbilled expenses or costs are in %(currency)s. Check their currency."
+msgstr[0] "%(num)d unbilled expense or cost is in %(currency)s. Check its currency."
+msgstr[1] "%(num)d unbilled expenses or costs are in %(currency)s. Check their currency."
+
+#: app/services/project_currency_service.py:133
+#, python-format
+msgid "%(num)d active recurring invoice is in %(currency)s. Check its currency."
+msgid_plural "%(num)d active recurring invoices are in %(currency)s. Check their currency."
+msgstr[0] "%(num)d active recurring invoice is in %(currency)s. Check its currency."
+msgstr[1] "%(num)d active recurring invoices are in %(currency)s. Check their currency."
+
+#: app/services/project_currency_service.py:147
+#, python-format
+msgid "The hours of %(num)d project are at the client's rate in %(currency)s: they no longer count in its budget. Set a rate on the project."
+msgid_plural "The hours of %(num)d projects are at the client's rate in %(currency)s: they no longer count in their budgets. Set a rate on the projects."
+msgstr[0] "The hours of %(num)d project are at the client's rate in %(currency)s: they no longer count in its budget. Set a rate on the project."
+msgstr[1] "The hours of %(num)d projects are at the client's rate in %(currency)s: they no longer count in their budgets. Set a rate on the projects."
+
+#: app/templates/components/_amounts_not_counted.html:5
+msgid "Amounts in other currencies are not included:"
+msgstr "Amounts in other currencies are not included:"
+
+#: app/templates/projects/_budget_incomplete_mark.html:3
+msgid "Amounts in other currencies are not included"
+msgstr "Amounts in other currencies are not included"
+
+#: app/templates/clients/create.html:35
+msgid "Currency of the rate and of new projects. It cannot be changed once there are hours or documents."
+msgstr "Currency of the rate and of new projects. It cannot be changed once there are hours or documents."
+
+#: app/templates/projects/create.html:89
+msgid "Same as the client"
+msgstr "Same as the client"
+
+#: app/templates/admin/exchange_rates.html:41
+msgid "Fetch from the bank"
+msgstr "Fetch from the bank"
+
+#: app/services/currency_service.py:177
+msgid "The bank has no rate for this day yet, or the source did not answer. Enter the rate by hand."
+msgstr "The bank has no rate for this day yet, or the source did not answer. Enter the rate by hand."
+
+#: app/services/currency_service.py:181
+#, python-format
+msgid "Entered by hand: %(rate)s"
+msgstr "Entered by hand: %(rate)s"
+
+#: app/services/currency_service.py:183
+#, python-format
+msgid "Rate of the bank of %(day)s: %(rate)s"
+msgstr "Rate of the bank of %(day)s: %(rate)s"
+
+#: app/services/currency_service.py
+msgid "It is not saved: the bank may still publish one for the day you asked for."
+msgstr "It is not saved: the bank may still publish one for the day you asked for."
+
+#: app/templates/analytics/dashboard_improved.html:232
+msgid "Not in the chart"
+msgstr "Not in the chart"
+
+#: app/services/invoice_fx_service.py:72
+#, python-format
+msgid "Set the currency of the client %(name)s first."
+msgstr "Set the currency of the client %(name)s first."
+
+#: app/services/invoice_fx_service.py:73
+#, python-format
+msgid "Set the currency of the project %(name)s or of its client first."
+msgstr "Set the currency of the project %(name)s or of its client first."
+
+#: app/services/invoice_fx_service.py:321
+#, python-format
+msgid "Amounts in %(codes)s were added without conversion. Convert them in step 1 of the invoice."
+msgstr "Amounts in %(codes)s were added without conversion. Convert them in step 1 of the invoice."
+
+#: app/services/invoice_service.py:1429
+msgid "Amounts are converted at the exchange rate of today when the invoice is created"
+msgstr "Amounts are converted at the exchange rate of today when the invoice is created"
+
+#: app/templates/admin/exchange_rates.html:18
+msgid "An invoice takes the rate of its date for hours, expenses and costs in another currency. An issued invoice keeps its rate."
+msgstr "An invoice takes the rate of its date for hours, expenses and costs in another currency. An issued invoice keeps its rate."
+
+#: app/templates/invoices/_costs_macros.html:13
+#, python-format
+msgid "billed as %(amount)s"
+msgstr "billed as %(amount)s"
+
+#: app/templates/invoices/_draft_before_issue.html:10
+msgid "Convert them"
+msgstr "Convert them"
+
+#: app/templates/invoices/_draft_before_issue.html:16
+msgid "Use this rate"
+msgstr "Use this rate"
+
+#: app/templates/invoices/_draft_header.html:59 app/templates/invoices/_step1_rates.html:5
+msgid "Exchange rate"
+msgstr "Exchange rate"
+
+#: app/templates/invoices/_step1_rates.html:10
+msgid "Direction of the rate"
+msgstr "Direction of the rate"
+
+#: app/templates/invoices/_step1_rates.html:13
+#, python-format
+msgid "%(code)s for 1 %(base)s"
+msgstr "%(code)s for 1 %(base)s"
+
+#: app/templates/invoices/_step1_rates.html:20
+msgid "This rate is right"
+msgstr "This rate is right"
+
+#: app/templates/invoices/_step1_rates.html:43
+msgid "Only for this invoice. Leave it empty to use the rate that was found."
+msgstr "Only for this invoice. Leave it empty to use the rate that was found."
+
+#: app/templates/invoices/_step1_rates.html:46
+#, python-format
+msgid "There is no exchange rate from %(code)s to %(currency)s on %(day)s. Enter it here."
+msgstr "There is no exchange rate from %(code)s to %(currency)s on %(day)s. Enter it here."
+
+#: app/templates/invoices/_step1_summary.html:38
+msgid "The amounts show here once every exchange rate is known."
+msgstr "The amounts show here once every exchange rate is known."
+
+#: app/templates/invoices/view.html:368 app/utils/invoice_currency.py:154
+#, python-format
+msgid "Exchange rate: %(rate)s"
+msgstr "Exchange rate: %(rate)s"
+
+#: app/templates/invoices/_draft_expenses.html:4
+msgid "each on its own row"
+msgstr "each on its own row"
+
+#: app/routes/invoices.py:1143
+#, python-format
+msgid "Invoice details saved; amounts converted into %(currency)s"
+msgstr "Invoice details saved; amounts converted into %(currency)s"
+
+#: app/services/invoice_fx_service.py:49
+msgid "Somebody else changed this draft meanwhile, so nothing was saved. Open it again and repeat the change."
+msgstr "Somebody else changed this draft meanwhile, so nothing was saved. Open it again and repeat the change."
+
+#: app/services/invoice_fx_service.py:73
+#, python-format
+msgid "No exchange rate from %(codes)s to %(currency)s on %(day)s."
+msgstr "No exchange rate from %(codes)s to %(currency)s on %(day)s."
+
+#: app/services/invoice_fx_service.py:75
+msgid "Enter it in Exchange rates."
+msgstr "Enter it in Exchange rates."
+
+#: app/services/invoice_fx_service.py:75
+msgid "Enter it below."
+msgstr "Enter it below."
+
+#: app/templates/invoices/_draft_before_issue.html:15
+#, python-format
+msgid "The rate of %(day)s is now %(rate)s; this draft uses %(kept)s."
+msgstr "The rate of %(day)s is now %(rate)s; this draft uses %(kept)s."
+
+#: app/templates/invoices/_draft_header.html:60 app/templates/invoices/_step1_rates.html:42
+msgid "entered by hand"
+msgstr "entered by hand"
+
+#: app/templates/invoices/_draft_header.html:76
+msgid "Another currency, date or exchange rate keeps the lines and your edits."
+msgstr "Another currency, date or exchange rate keeps the lines and your edits."
+
+#: app/templates/invoices/_draft_header.html:77
+#, python-format
+msgid "With another period or other projects, %(hours)s h on this draft go back to Unbilled and are collected again."
+msgstr "With another period or other projects, %(hours)s h on this draft go back to Unbilled and are collected again."
+
+#: app/templates/invoices/_draft_header.html:88
+msgid "Expenses and costs are collected again too; cost lines are rebuilt."
+msgstr "Expenses and costs are collected again too; cost lines are rebuilt."
+
+#: app/templates/invoices/_step1_rates.html:34
+msgid "Set currency"
+msgstr "Set currency"
+
+#: app/templates/invoices/_step1_rates.html:37
+msgid "The draft changes when you press \"Save step 1\"."
+msgstr "The draft changes when you press \"Save step 1\"."
+
+#: app/templates/invoices/_step1_rates.html:46
+msgid "Only for this invoice."
+msgstr "Only for this invoice."
+
+#: app/templates/invoices/_step1_summary.html:38
+msgid "The amounts show here once the currency is filled in."
+msgstr "The amounts show here once the currency is filled in."
+
+#: app/templates/projects/create.html:89 app/templates/projects/edit.html:74
+msgid "Rates and the budget are in this currency. Invoices in another currency are converted, also recurring ones sent automatically. It cannot be changed once there are hours or documents."
+msgstr "Rates and the budget are in this currency. Invoices in another currency are converted, also recurring ones sent automatically. It cannot be changed once there are hours or documents."
+
+#: app/services/invoice_fx_service.py:281
+#, python-format
+msgid "The amounts are too large in %(code)s. Check the exchange rate."
+msgstr "The amounts are too large in %(code)s. Check the exchange rate."
+
+#: app/templates/invoices/_step1_rates.html:50
+msgid "The bank has no rate for this day yet, or it did not answer. Enter the rate, or try again in a few minutes."
+msgstr "The bank has no rate for this day yet, or it did not answer. Enter the rate, or try again in a few minutes."
+
+#: app/templates/components/_currency_total.html:10
+msgid "Total in"
+msgstr "Total in"
+
+#: app/templates/components/cards.html:23
+msgid "converted at exchange rates"
+msgstr "converted at exchange rates"
+
+#: app/templates/components/_currency_total.html:16
+msgid "Each amount is converted at the exchange rate of its own date."
+msgstr "Each amount is converted at the exchange rate of its own date."
+
+#: app/templates/components/_currency_total.html:20
+#, python-format
+msgid "No total in %(currency)s: exchange rates are missing."
+msgstr "No total in %(currency)s: exchange rates are missing."
+
+#: app/templates/components/_currency_total.html:25 app/utils/excel_export.py:447
+#, python-format
+msgid "and %(count)s more"
+msgstr "and %(count)s more"
+
+#: app/templates/components/_currency_total.html:28
+msgid "Choose a date to enter its rate."
+msgstr "Choose a date to enter its rate."
+
+#: app/templates/components/_currency_total.html:28
+msgid "Or choose a central bank in Exchange rates to fetch them."
+msgstr "Or choose a central bank in Exchange rates to fetch them."
+
+#: app/templates/components/_currency_total.html:30
+msgid "An administrator can enter them in Exchange rates."
+msgstr "An administrator can enter them in Exchange rates."
+
+#: app/templates/reports/project_report.html:65
+msgid "Total Billable Amount"
+msgstr "Total Billable Amount"
+
+#: app/utils/excel_export.py:448
+#, python-format
+msgid "No exchange rate: %(rates)s"
+msgstr "No exchange rate: %(rates)s"

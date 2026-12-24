@@ -18,6 +18,10 @@ class ProjectRepository(BaseRepository[Project]):
     def __init__(self):
         super().__init__(Project)
 
+    def lock(self, project: Project) -> None:
+        """Hold the row of the project until the transaction ends: time and documents saved to it now wait."""
+        db.session.query(Project.id).filter_by(id=project.id).with_for_update().one()
+
     def get_active_projects(
         self, user_id: Optional[int] = None, client_id: Optional[int] = None, include_relations: bool = False
     ) -> List[Project]:

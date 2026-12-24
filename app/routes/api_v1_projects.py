@@ -4,7 +4,7 @@ Routes under /api/v1/projects.
 """
 
 from flask import Blueprint, g, jsonify, request
-from marshmallow import ValidationError
+from marshmallow import EXCLUDE, ValidationError
 
 from app.utils.api_auth import require_api_token
 from app.utils.api_responses import (
@@ -125,6 +125,7 @@ def create_project():
         budget_amount=loaded.get("budget_amount"),
         budget_threshold_percent=loaded.get("budget_threshold_percent"),
         billing_ref=loaded.get("billing_ref"),
+        currency_code=loaded.get("currency_code"),
     )
 
     if not result.get("success"):
@@ -138,6 +139,7 @@ def create_project():
 def update_project(project_id):
     """Update a project."""
     from app.models import Project
+    from app.schemas import ProjectUpdateSchema
     from app.services import ProjectService
     from app.utils.permissions import user_can_edit_project
     from app.utils.scope_filter import user_can_access_project
@@ -172,13 +174,23 @@ def update_project(project_id):
         update_kwargs["budget_amount"] = data["budget_amount"]
     if "billing_ref" in data:
         update_kwargs["billing_ref"] = data["billing_ref"]
+    if "currency_code" in data:
+        try:
+            update_kwargs.update(ProjectUpdateSchema(only=["currency_code"], unknown=EXCLUDE).load(data))
+        except ValidationError as err:
+            return handle_validation_error(err)
 
     result = project_service.update_project(project_id=project_id, user_id=g.api_user.id, **update_kwargs)
 
     if not result.get("success"):
+        if result.get("error") == "currency_change_blocked":
+            return error_response(result["message"], error_code="currency_change_blocked", status_code=409)
         return error_response(result.get("message", "Could not update project"), status_code=400)
 
-    return jsonify({"message": "Project updated successfully", "project": result["project"].to_dict()})
+    response = {"message": "Project updated successfully", "project": result["project"].to_dict()}
+    if result["warnings"]:
+        response["warnings"] = result["warnings"]
+    return jsonify(response)
 
 
 @api_v1_projects_bp.route("/projects/<int:project_id>", methods=["DELETE"])

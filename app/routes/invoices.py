@@ -47,6 +47,7 @@ from app.services.payment_service import lock_invoice
 from app.utils.db import safe_commit
 from app.utils.error_handling import DEFAULT_CLIENT_ERROR, client_error_payload, client_error_response
 from app.utils.excel_export import create_invoices_list_excel
+from app.utils.invoice_currency import chosen_currency
 from app.utils.module_helpers import module_enabled
 from app.utils.posthog_funnels import (
     track_invoice_generated,
@@ -77,6 +78,9 @@ def list_invoices():
     payment_status = request.args.get("payment_status", "").strip()
     search_query = request.args.get("search", "").strip()
 
+    # A script asks for the table only: the totals stay as they are on the page
+    only_table = request.headers.get("X-Requested-With") == "XMLHttpRequest"
+
     # Use service layer to get invoices (prevents N+1 queries)
     invoice_service = InvoiceService()
     result = invoice_service.list_invoices(
@@ -86,6 +90,7 @@ def list_invoices():
         user_id=current_user.id,
         is_admin=current_user.is_admin,
         page=page,
+        total_in=None if only_table else request.args.get("currency", ""),
     )
 
     # Filter params for pagination links (page is added by pagination_nav)
@@ -96,9 +101,13 @@ def list_invoices():
         pagination_url_params["payment_status"] = payment_status
     if search_query:
         pagination_url_params["search"] = search_query
+    total = result["summary"]["total"]
+    currency = total.chosen if total else chosen_currency(request.args.get("currency"))
+    if currency:
+        pagination_url_params["currency"] = currency
 
     # Check if this is an AJAX request
-    if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+    if only_table:
         # Return only the invoices list HTML for AJAX requests
         response = make_response(
             render_template(
@@ -229,18 +238,18 @@ def _step_one_client(client_id):
     return db.session.get(Client, client_id)
 
 
-def _step_one_selection(data, client, projects, invoice=None):
-    """Hours part of step 1 as posted. Raises StepOneError for a wrong period.
+def _step_one_selection(data, client, projects, invoice=None, period=None):
+    """Hours part of step 1 as posted, or with this ``period`` instead. Raises StepOneError for a wrong period.
 
     Projects the client does not have, or the user may not see, are dropped. Without the
     ``projects_touched`` flag (the page's first request for a client) the projects with hours in
     the period are selected, or only the one step 1 was opened from.
     """
     from app.services.invoice_step_one_service import InvoiceStepOneService, StepOneSelection, resolve_period
-    from app.utils.invoice_currency import normalize_currency_code
+    from app.utils.invoice_currency import default_currency_for_client, normalize_currency_code
     from app.utils.invoice_time_entry_items import normalize_layout
 
-    period = resolve_period(data.get("period"), data.get("period_start"), data.get("period_end"))
+    period = period or resolve_period(data.get("period"), data.get("period_start"), data.get("period_end"))
     offered = [p.id for p in projects]
     from_project_id = data.get_int("from_project_id")
     allowed = _step_one_client_entries_allowed()
@@ -262,6 +271,11 @@ def _step_one_selection(data, client, projects, invoice=None):
     shown = data.flag("expenses_costs_shown") and data.get("expenses_costs_scope") == _expenses_costs_scope(
         period, project_ids, client_entries
     )
+    currency = normalize_currency_code(data.get("currency_code")) or (invoice.currency_code if invoice else None)
+    if not currency:
+        selected = [project for project in projects if project.id in project_ids]
+        currency = default_currency_for_client(client.id, Settings.get_settings(), selected)
+    issue_date = _parse_iso_day(data.get("issue_date")) or period.issue_date()
     return StepOneSelection(
         client=client,
         project_ids=project_ids,
@@ -269,7 +283,7 @@ def _step_one_selection(data, client, projects, invoice=None):
         layout=normalize_layout(data.get("hours_layout")),
         template=(data.get("line_template") or None),
         client_entries=client_entries,
-        currency=normalize_currency_code(data.get("currency_code")) or (invoice.currency_code if invoice else None),
+        currency=currency,
         invoice=invoice,
         primary_project_id=from_project_id if invoice is None else invoice.project_id,
         client_entries_allowed=allowed,
@@ -278,7 +292,31 @@ def _step_one_selection(data, client, projects, invoice=None):
         cost_ids=data.get_ids("cost_ids") if shown else None,
         cost_seen=data.get_ids("cost_seen") if shown else [],
         costs_layout=normalize_costs_layout(data.get("costs_layout")),
+        issue_date=issue_date,
+        typed_rates=_step_one_typed_rates(data, currency, invoice),
+        renew_rates=invoice is not None and data.flag("renew_rates"),
     )
+
+
+def _step_one_typed_rates(data, currency, invoice=None):
+    """Exchange rates entered in step 1, by currency: ``fx_rate_GEL`` in the direction of ``fx_pair_GEL``, as USD/GEL.
+
+    ``fx_ok_GEL`` is the unusual rate that the person confirmed; one that the draft has already needs no confirmation.
+    A rate of another pair, left from before another currency of the invoice was chosen, does not count.
+    """
+    from app.services.invoice_fx_service import TypedRate, entered_rates
+    from app.utils.invoice_currency import normalize_currency_code
+
+    typed = {}
+    kept = entered_rates(invoice) if invoice is not None and invoice.currency_code == currency else {}
+    for name in data.source:
+        code = normalize_currency_code(name[len("fx_rate_") :]) if name.startswith("fx_rate_") else None
+        number, pair = str(data.get(name)).strip(), str(data.get(f"fx_pair_{code}")).split("/")
+        if code and number and code != currency and sorted(pair) == sorted([code, currency]):
+            same = code in kept and (kept[code].number, kept[code].base) == (number, pair[0])
+            confirmed = same or data.get(f"fx_ok_{code}") == number
+            typed[code] = TypedRate(number, pair[0], confirmed)
+    return typed
 
 
 def _expenses_costs_scope(period, project_ids, client_entries):
@@ -289,6 +327,20 @@ def _expenses_costs_scope(period, project_ids, client_entries):
         ",".join(str(pid) for pid in sorted(project_ids)),
         "1" if client_entries else "",
     )
+
+
+def _step_one_last_period(data):
+    """The period whose hours the page still showed when a wrong one was posted; last month if it named none."""
+    from app.services.invoice_step_one_service import StepOneError, resolve_period
+
+    start, end = data.get("shown_start", None), data.get("shown_end", None)
+    try:
+        period = resolve_period("all" if start == end == "" else "custom", start, end)
+    except StepOneError:
+        return resolve_period(None)
+    # The due date and the months of a plan are counted from it, so it stays away from the first and the last year
+    far = period.start and not 1900 <= period.start.year <= period.end.year < 9999
+    return resolve_period(None) if far else period
 
 
 def _step_one_client_entries_allowed():
@@ -372,7 +424,7 @@ def _hours_label(value):
 
 
 def _step_one_warning_texts(summary, currency):
-    """Each warning of Before you create as a sentence, with its link or action."""
+    """Each warning of Before you create as a sentence, with its link or action. ``currency``: the draft's now."""
     from flask_babel import format_date, ngettext
 
     def day(value):
@@ -461,7 +513,7 @@ def _step_one_warning_texts(summary, currency):
             item["expenses"] = [
                 {
                     "id": e["id"],
-                    "text": "%s – %s %s" % (e["title"], "%.2f" % e["amount"], currency or ""),
+                    "text": "%s – %s %s" % (e["title"], "%.2f" % e["amount"], e["currency"] or ""),
                 }
                 for e in w["expenses"]
             ]
@@ -473,7 +525,9 @@ def _step_one_warning_texts(summary, currency):
                 "the invoice.",
                 len(w["items"]),
             )
-            item["listed"] = ["%s – %s %s" % (i["title"], "%.2f" % i["amount"], currency or "") for i in w["items"]]
+            item["listed"] = [
+                "%s – %s %s" % (i["title"], "%.2f" % i["amount"], i["currency"] or "") for i in w["items"]
+            ]
         elif kind == "short_entries":
             item["text"] = _short_entries_text(w["entries"])
         elif kind == "manual_lines":
@@ -497,9 +551,12 @@ def _step_one_warning_texts(summary, currency):
 
 def _flash_time_entries_error(exc):
     """Step 1 and Generate from Time could not bill the hours: a fixed text, the exception to the log."""
-    logger.warning("Could not add the time entries", exc_info=exc)
     _code, text = _draft_error_answer(exc)
-    flash(_("Could not add the time entries: %(error)s", error=text), "error")
+    # A missing exchange rate is no fault: the page asks for it
+    if _currency_error_answer(exc) is None:
+        logger.warning("Could not add the time entries", exc_info=exc)
+        text = _("Could not add the time entries: %(error)s", error=text)
+    flash(text, "error")
 
 
 def _short_entries_text(count):
@@ -519,14 +576,18 @@ def _flash_short_entries(lines):
         flash(_short_entries_text(count), "warning")
 
 
-def _step_one_parts(selection, projects, summary, remove_line_ids=()):
-    """The step 1 blocks that follow the selection, rendered: projects, hours, warnings, summary."""
-    from app.services.invoice_step_one_service import InvoiceStepOneService
+def _step_one_parts(selection, projects, summary, remove_line_ids=(), refused=False):
+    """The step 1 blocks that follow the selection, rendered: projects, hours, warnings, summary.
+
+    ``refused``: the page is shown again after Save, so the exchange rate that is missing gets the focus.
+    """
+    from app.services.invoice_step_one_service import InvoiceStepOneService, exchange_rate_rows
 
     primary = InvoiceStepOneService.primary_project(selection, projects)
     remove = set(remove_line_ids or ())
     from app.services.invoice_costs_service import COSTS_LAYOUT_LABELS
 
+    rate_rows = exchange_rate_rows(selection, summary)
     context = {
         "expenses_costs_scope": _expenses_costs_scope(
             selection.period, selection.project_ids, selection.client_entries
@@ -539,16 +600,20 @@ def _step_one_parts(selection, projects, summary, remove_line_ids=()):
         "selection": selection,
         "summary": summary,
         "projects": projects,
-        "warnings": _step_one_warning_texts(summary, selection.currency),
+        "warnings": _step_one_warning_texts(summary, getattr(selection.invoice, "currency_code", None)),
         "currency": selection.currency or "",
         "hours_label": _hours_label,
         "prepaid_month": lambda month: _prepaid_months_text([month]),
+        "rate_rows": rate_rows,
+        "focus_rate": next((row["code"] for row in rate_rows if refused and not row["found"]), None),
+        "currency_missing": summary.problem if getattr(summary.problem, "code", None) == "currency_missing" else None,
     }
     return {
         "projects": render_template("invoices/_step1_projects.html", **context),
         "hours": render_template("invoices/_step1_hours.html", **context),
         "expenses": render_template("invoices/_step1_expenses.html", **context),
         "costs": render_template("invoices/_step1_costs.html", **context),
+        "rates": render_template("invoices/_step1_rates.html", **context),
         "warnings": render_template("invoices/_step1_warnings.html", **context),
         "summary": render_template("invoices/_step1_summary.html", **context),
     }
@@ -583,6 +648,7 @@ def _step_one_payload(selection, projects, summary, remove_line_ids=()):
             "end": period.end.isoformat() if period.end else "",
             "issue_date": period.issue_date().isoformat(),
         },
+        "currency": selection.currency,
         "layout": summary.layout,
         "template": summary.template,
         "examples": examples,
@@ -644,7 +710,7 @@ def _render_step_one(invoice=None, selection=None, form=None, number_error=None,
 
     ``form``: what was posted, shown again after an error; ``number_error``: the number is taken.
     """
-    from app.services.invoice_step_one_service import InvoiceStepOneService, StepOneError, resolve_period
+    from app.services.invoice_step_one_service import BillingPeriod, InvoiceStepOneService, StepOneError, resolve_period
     from app.utils.billing_entities import draft_number_context
     from app.utils.billing_entities import form_context as billing_form_context
     from app.utils.billing_entities import invoice_ref
@@ -659,8 +725,9 @@ def _render_step_one(invoice=None, selection=None, form=None, number_error=None,
     if invoice is not None:
         client = invoice.client
         clients = [client]
-        if selection is None:
+        if selection is None and form is None:
             selection = service.draft_selection(invoice)
+            selection.renew_rates = data.flag("renew_rates")
     else:
         clients = _step_one_clients()
         from_project_id = data.get_int("from_project_id") or data.get_int("project_id")
@@ -670,28 +737,40 @@ def _render_step_one(invoice=None, selection=None, form=None, number_error=None,
     projects_by_client = _step_one_projects_by_client(clients)
     projects = service.client_projects(client, current_user, invoice) if client is not None else []
 
+    wrong_period = None
     if client is not None and selection is None:
         source = {key: data.source.getlist(key) for key in data.source} if hasattr(data.source, "getlist") else {}
-        if invoice is None and from_project is not None and from_project.client_id == client.id:
+        if form is not None:
+            # The projects ticked on the page stay, also those it had ticked itself
+            if data.get_ids("project_ids") or data.flag("client_entries"):
+                source["projects_touched"] = "1"
+        elif from_project is not None and from_project.client_id == client.id:
             source["from_project_id"] = [str(from_project.id)]
+        source = _StepOneInput(source)
         try:
-            selection = _step_one_selection(_StepOneInput(source), client, projects)
+            selection = _step_one_selection(source, client, projects, invoice)
         except StepOneError:
-            selection = _step_one_selection(_StepOneInput({}), client, projects)
+            wrong_period = BillingPeriod(
+                "custom", _parse_iso_day(data.get("period_start")), _parse_iso_day(data.get("period_end"))
+            )
+            selection = _step_one_selection(source, client, projects, invoice, _step_one_last_period(data))
     remove_line_ids = data.get_ids("remove_line_ids") if form is not None else []
-    parts = (
-        _step_one_parts(selection, projects, service.summary(selection, projects, remove_line_ids), remove_line_ids)
-        if selection
-        else None
-    )
+    parts = None
+    if selection:
+        summary = service.summary(selection, projects, remove_line_ids)
+        parts = _step_one_parts(selection, projects, summary, remove_line_ids, refused=form is not None)
 
     posted = None
-    if number_error is not None:
+    if form is not None:
+        # The legal entities, the account and the number are filled by the page's scripts, which keep these
+        number = "" if form.get("number_set_now") else (form.get("invoice_number", "") or "").strip()
+        preview = (form.get("invoice_number_preview", "") or "").strip()
         posted = {
-            "number": number_error.number,
-            "preview": (form.get("invoice_number_preview", "") or "").strip(),
-            "taken": invoice_ref(number_error.owner),
-            "next_free": number_error.next_free or "",
+            "number": number_error.number if number_error else number,
+            "preview": preview,
+            "number_typed": number_error is not None or number != preview,
+            "taken": invoice_ref(number_error.owner) if number_error else None,
+            "next_free": (number_error.next_free if number_error else None) or "",
             "entity_id": form.get("billing_entity_id", type=int),
             "account_id": form.get("payment_account_id", type=int),
             "client_entity_id": form.get("client_entity_id", type=int),
@@ -719,14 +798,16 @@ def _render_step_one(invoice=None, selection=None, form=None, number_error=None,
             client=client,
             projects=projects,
             selection=selection,
-            period=selection.period if selection is not None else resolve_period(None),
+            period=wrong_period or (selection.period if selection is not None else resolve_period(None)),
             primary_project=primary,
             parts=parts,
             values=values,
             dates_touched=dates_touched,
             posted=posted,
             settings=settings,
-            currency_choices=currency_choices(settings, extra=[invoice.currency_code] if invoice else ()),
+            currency_choices=currency_choices(
+                settings, extra=[invoice and invoice.currency_code, selection and selection.currency]
+            ),
             client_currencies={str(k): v for k, v in default_currencies_by_client(settings).items()},
             default_currency=settings_currency(settings),
             client_details={
@@ -789,11 +870,8 @@ def new_invoice():
         flash(_("Select at least one project: the invoice needs one"), "error")
         return _render_step_one(form=form, selection=selection, status=400)
 
-    settings = Settings.get_settings()
-    from app.utils.invoice_currency import default_currency_for_client
-
-    currency_code = header.pop("currency_code") or default_currency_for_client(client.id, settings)
-    selection.currency = currency_code
+    header.pop("currency_code")
+    currency_code = selection.currency
     _t0 = time.monotonic()
 
     billing_entity = payment_account = None
@@ -802,6 +880,14 @@ def new_invoice():
         if billing_error:
             flash(_(billing_error), "error")
             return _render_step_one(form=form, selection=selection, status=400)
+
+    # Exchange rates before anything is written: without one of them the page asks for it
+    extra = service.expenses_and_costs(selection)
+    try:
+        fx, _change = service.find_rates(selection, extra)
+    except InvoiceTimeError as exc:
+        _flash_time_entries_error(exc)
+        return _render_step_one(form=form, selection=selection, status=409)
 
     # The number: typed by hand, else the entity's format, else the global series. A number another
     # invoice already has is an error here, never a silent "-2".
@@ -846,6 +932,7 @@ def new_invoice():
     invoice.sync_client_snapshot_from_client()
     invoice.period_start = selection.period.start
     invoice.period_end = selection.period.end
+    invoice.fx_rates = fx.rates
     if billing_entity:
         billing.apply_to_invoice(invoice, billing_entity, payment_account)
     if bill_to.module_on():
@@ -859,12 +946,11 @@ def new_invoice():
         billing.number_new_draft(invoice, set_now)
         billing.apply_printed_from_form(invoice, form)
 
-    extra = service.expenses_and_costs(selection)
     db.session.add(invoice)
     try:
         db.session.flush()
-        lines = service.add_hours(invoice, selection, projects, current_user.id)
-        service.add_expenses_and_costs(invoice, extra)
+        lines = service.add_hours(invoice, selection, projects, current_user.id, fx)
+        service.add_expenses_and_costs(invoice, extra, fx)
     except InvoiceTimeError as exc:
         db.session.rollback()
         _flash_time_entries_error(exc)
@@ -934,7 +1020,7 @@ def edit_step_one(invoice_id):
 
     from app.services import InvoiceService
     from app.services.invoice_step_one_service import InvoiceStepOneService, StepOneError
-    from app.services.invoice_time_service import InvoiceTimeError, InvoiceTimeService
+    from app.services.invoice_time_service import InvoiceTimeError
     from app.utils import billing_entities as billing
     from app.utils import client_entities as bill_to
 
@@ -942,8 +1028,6 @@ def edit_step_one(invoice_id):
     if not current_user.is_admin and invoice.created_by != current_user.id:
         flash(_("You do not have permission to edit this invoice"), "error")
         return redirect(url_for("invoices.list_invoices"))
-    if request.method == "POST":
-        lock_invoice(invoice)  # it may be issued or paid at the same moment
     if invoice.status != "draft":
         flash(
             _(
@@ -973,8 +1057,15 @@ def edit_step_one(invoice_id):
         flash(_("Select at least one project: the invoice needs one"), "error")
         return _render_step_one(invoice, selection=selection, form=form, status=400)
     before = service.draft_selection(invoice)
-    # Expenses and costs to bill after Save, decided before the draft changes
+    # Expenses and costs to bill after Save and the exchange rates, decided before the draft changes
     extra = service.expenses_and_costs(selection)
+    try:
+        fx, change = service.find_rates(selection, extra)
+        change.hold()
+    except InvoiceTimeError as exc:
+        db.session.rollback()
+        _flash_time_entries_error(exc)
+        return _render_step_one(invoice, selection=selection, form=form, status=409)
     currency_error = InvoiceService.currency_change_error(invoice, header["currency_code"])
     if currency_error:
         flash(currency_error, "error")
@@ -1037,13 +1128,6 @@ def edit_step_one(invoice_id):
 
     currency_code = header.pop("currency_code") or invoice.currency_code
     currency_changed = currency_code != invoice.currency_code
-    selection.currency = currency_code
-    invoice.currency_code = currency_code
-    if currency_changed:
-        # The invoice's own goods are in its currency; a project's good keeps the one it has
-        from app.services.invoice_goods_service import InvoiceGoodsService
-
-        InvoiceGoodsService.sync_currency(invoice)
     for name, value in header.items():
         setattr(invoice, name, value)
     invoice.sync_client_snapshot_from_client()
@@ -1070,19 +1154,18 @@ def edit_step_one(invoice_id):
     invoice.project_id = primary.id
     collected = service.hours_changed(before, selection)
     try:
+        released = service.costs.release_expenses(invoice, extra.chosen_expenses)
+        change.apply()
         removed = service.remove_manual_lines(invoice, data.get_ids("remove_line_ids"))
         if collected:
-            lines = service.recollect(invoice, selection, projects, current_user.id)
+            lines = service.recollect(invoice, selection, projects, current_user.id, fx)
         else:
             # Same hours: the lines stay; a draft made before step 1 keeps the period it was shown
             invoice.period_start = selection.period.start
             invoice.period_end = selection.period.end
-            if currency_changed:
-                # Hours lines name their rate with the currency ("- 40.00 EUR/h"): write them again
-                InvoiceTimeService().apply_template(invoice, invoice.line_template, keep_edited=True)
             invoice.calculate_totals()
-        # Unticked expenses and costs are let go, new ones billed; nothing changes when nothing did
-        synced = service.sync_expenses_and_costs(invoice, extra)
+        # Unticked costs are let go, new expenses and costs billed; nothing changes when nothing did
+        synced = service.sync_expenses_and_costs(invoice, extra, fx)
     except InvoiceTimeError as exc:
         db.session.rollback()
         _flash_time_entries_error(exc)
@@ -1095,13 +1178,15 @@ def edit_step_one(invoice_id):
         count = len(lines.items) if lines is not None else 0
         flash(_("Hours collected again: %(count)s lines", count=count), "success")
         _flash_short_entries(lines)
-    elif synced["expenses_released"] or synced["expenses_added"] or synced["costs_rebuilt"]:
+    elif change.converted:
+        flash(_("Invoice details saved; amounts converted into %(currency)s", currency=currency_code), "success")
+    elif released or synced["expenses_added"] or synced["costs_rebuilt"]:
         flash(_("Invoice details saved; expenses and project costs updated"), "success")
     elif removed:
         flash(_("Invoice details saved; the hours lines did not change"), "success")
     else:
         flash(_("Invoice details saved; the lines did not change"), "success")
-    if currency_changed and invoice.total_amount:
+    if currency_changed and (invoice.extra_goods.count() if change.converts else invoice.total_amount):
         flash(_("Amounts were not converted. Check the prices"), "warning")
     if removed:
         flash(ngettext("%(num)d line added by hand removed", "%(num)d lines added by hand removed", removed), "success")
@@ -1173,7 +1258,8 @@ def step_one_summary():
 
     Body: ``client_id`` (or ``invoice_id`` for a draft's step 1), ``period``, ``period_start``,
     ``period_end``, ``project_ids``, ``projects_touched``, ``client_entries``, ``from_project_id``,
-    ``hours_layout``, ``line_template``, ``currency_code``. Nothing is written.
+    ``hours_layout``, ``line_template``, ``currency_code``, ``issue_date``, ``fx_rate_<code>``. Only exchange rates
+    that the bank just gave are written.
     """
     from app.services.invoice_step_one_service import InvoiceStepOneService, StepOneError
 
@@ -1201,10 +1287,9 @@ def step_one_summary():
     remove_line_ids = data.get_ids("remove_line_ids")
     summary = service.summary(selection, projects, remove_line_ids)
     payload = _step_one_payload(selection, projects, summary, remove_line_ids)
+    safe_commit("step_one_exchange_rates")
     if invoice is None:
-        payload["numbers"] = _step_one_numbers(
-            selection, _parse_iso_day(data.get("issue_date")) or selection.period.issue_date()
-        )
+        payload["numbers"] = _step_one_numbers(selection, selection.issue_date)
     return jsonify(payload)
 
 
@@ -1628,10 +1713,12 @@ def edit_invoice(invoice_id):
 def _issued_edit_context(invoice):
     """What the page of an issued invoice shows: its frozen header, its lines read-only, what can change."""
     from app.utils.billing_entities import seller_settings_for
+    from app.utils.invoice_currency import billed_expenses
 
     items = invoice.items.order_by(InvoiceItem.position.asc(), InvoiceItem.id.asc()).all()
     goods = invoice.extra_goods.order_by(ExtraGood.id.asc()).all()
     expenses = invoice.expenses.order_by(Expense.expense_date.asc(), Expense.id.asc()).all()
+    expenses = billed_expenses(invoice, expenses)
     return {
         "invoice": invoice,
         "seller": seller_settings_for(invoice, Settings.get_settings()),
@@ -2179,7 +2266,7 @@ def export_invoice_csv(invoice_id):
         writer.writerow([item.description, float(item.quantity), float(item.unit_price), float(item.total_amount)])
 
     # Write expenses
-    for expense in invoice.expenses:
+    for expense in invoice.billed_expenses():
         writer.writerow(
             [f"{expense.title} ({expense.category})", 1, float(expense.total_amount), float(expense.total_amount)]
         )
@@ -2193,6 +2280,7 @@ def export_invoice_csv(invoice_id):
     writer.writerow(["Tax Rate", "", "", f"{float(invoice.tax_rate)}%"])
     writer.writerow(["Tax Amount", "", "", float(invoice.tax_amount)])
     writer.writerow(["Total Amount", "", "", float(invoice.total_amount)])
+    writer.writerows([f"Exchange rate: {rate.text}", rate.day] for rate in invoice.rate_lines)
 
     output.seek(0)
 
@@ -2560,6 +2648,8 @@ def duplicate_invoice(invoice_id):
         terms=original_invoice.terms,
         currency_code=original_invoice.currency_code,
     )
+    # The copied prices are in the invoice's currency already; what is added later gets the rate of its own date
+    new_invoice.fx_rates = None if original_invoice.fx_rates is None else {}
 
     db.session.add(new_invoice)
     if not safe_commit(
@@ -2617,7 +2707,7 @@ def export_invoices_excel():
     invoices = query.order_by(Invoice.created_at.desc()).all()
 
     # Create Excel file
-    output, filename = create_invoices_list_excel(invoices)
+    output, filename = create_invoices_list_excel(invoices, request.args.get("currency"))
 
     # Track Excel export event
     log_event("export.excel", user_id=current_user.id, export_type="invoices_list", num_rows=len(invoices))
@@ -3265,7 +3355,7 @@ def _draft_entry_rows(row, rate_by_entry):
         from app.utils.invoice_time_entry_items import round_quantity
 
         hours = round_quantity(Decimal(link.hours or 0))
-        rate = rate_by_entry.get(entry.id, Decimal(str(item.unit_price or 0)))
+        rate, entered = rate_by_entry.get(entry.id, (Decimal(str(item.unit_price or 0)), None))
         rows.append(
             {
                 "entry": entry,
@@ -3275,6 +3365,7 @@ def _draft_entry_rows(row, rate_by_entry):
                 "notes": entry.notes or "",
                 "hours": hours,
                 "rate": rate,
+                "entered_rate": entered,
                 "amount": (hours * rate).quantize(Decimal("0.01")),
             }
         )
@@ -3317,16 +3408,19 @@ def _draft_page_context(invoice):
     """Everything the draft page shows, read in a few queries."""
     from flask import session
 
+    from app.services.draft_currency_service import corrected_rates
+    from app.services.invoice_fx_service import not_converted_warning
     from app.services.invoice_time_service import HOURS_LINE_KINDS, LINE_KIND_COST, LINE_KIND_TIME, InvoiceTimeService
     from app.utils.billing_entities import seller_settings_for
     from app.utils.client_entities import buyer_lines
+    from app.utils.hour_rates import RateTable
+    from app.utils.invoice_currency import amount_if_known
     from app.utils.invoice_time_entry_items import (
         DEFAULT_LINE_TEMPLATES,
         HOURS_LAYOUT_LABELS,
         LAYOUT_NONE,
         default_line_template,
         normalize_layout,
-        resolve_entry_rate,
     )
 
     service = InvoiceTimeService()
@@ -3339,12 +3433,20 @@ def _draft_page_context(invoice):
     except (TypeError, ValueError, ArithmeticError):
         added = {}
 
-    # Entry rates are the line's price, except on a line whose price was changed by hand
+    # Entry rates are the line's price, except on a line whose price was changed by hand; a converted rate is shown
+    # as it was entered too
+    currency, fx_rates = invoice.currency_code, invoice.fx_rates
+    table = RateTable(entry.project_id for row in rows for _link, entry in row["entries"])
     rate_by_entry = {}
     for row in rows:
-        if row["item"].price_edited:
-            for _link, entry in row["entries"]:
-                rate_by_entry[entry.id] = resolve_entry_rate(entry).rate
+        price, edited = row["item"].unit_price, row["item"].price_edited
+        for _link, entry in row["entries"] if edited or fx_rates else ():
+            rate = table(entry)
+            code = rate.currency or currency
+            amount = amount_if_known(rate.rate, code, currency, fx_rates)
+            if amount is not None and (edited or amount == price):
+                entered = f"{_money_text(rate.rate)} {code}" if fx_rates and code != currency else None
+                rate_by_entry[entry.id] = (amount, entered)
 
     hours_lines, other_lines, cost_rows = [], [], []
     for row in rows:
@@ -3454,6 +3556,8 @@ def _draft_page_context(invoice):
         "new_hours_text": _hours_text(new_hours),
         "running_entries": running,
         "zero_rate_lines": zero_rate_lines,
+        "not_converted_texts": not_converted_warning(invoice),
+        "corrected_rates": [{**rate, "day": _parse_iso_day(rate["on"])} for rate in corrected_rates(invoice)],
         "tracked_text": _hours_text(summary["tracked_hours"]),
         "step_one_url": _step_one_url(invoice),
         "number_info": _draft_number_info(invoice),
@@ -3488,9 +3592,17 @@ def _draft_costs_context(invoice, cost_rows):
         expense_amount,
         expense_statuses,
     )
+    from app.utils.invoice_currency import amount_if_known
 
     service = InvoiceCostsService()
-    currency = invoice.currency_code
+    currency, rates = invoice.currency_code, invoice.fx_rates
+
+    def amounts(amount, code):
+        """An amount, and what the invoice bills it as. Under a price typed by hand it may have no rate."""
+        other = code != currency
+        billed = amount_if_known(amount, code, currency, rates) if other and rates is not None else None
+        return {"amount": amount, "billed": billed, "other_currency": other and (rates is None or billed is not None)}
+
     can_approve = _can_approve_invoice_expenses()
     # The expense categories of the directory: an expense shows the name of the one its category matches
     category_directory = ExpenseCategory.query.order_by(ExpenseCategory.name).all()
@@ -3503,9 +3615,8 @@ def _draft_costs_context(invoice, cost_rows):
                 "expense": expense,
                 "person": (expense.user.display_name or expense.user.username) if expense.user else "",
                 "category": _expense_category_label(expense.category, category_directory),
-                "amount": expense_amount(expense),
+                **amounts(expense_amount(expense), expense.currency_code),
                 "statuses": expense_statuses(expense),
-                "other_currency": expense.currency_code != currency,
             }
         )
     by_line = service.costs_by_line(invoice)
@@ -3515,9 +3626,8 @@ def _draft_costs_context(invoice, cost_rows):
         costs = [
             {
                 "cost": cost,
-                "amount": cost_amount(cost),
+                **amounts(cost_amount(cost), cost.currency_code),
                 "statuses": cost_statuses(cost),
-                "other_currency": cost.currency_code != currency,
             }
             for cost in by_line.get(item.id, [])
         ]
@@ -3568,7 +3678,7 @@ def _draft_costs_context(invoice, cost_rows):
         "missing_bills": missing_bills,
         "expense_rows": expense_rows,
         "expenses": [row["expense"] for row in expense_rows],
-        "expenses_total": sum((row["amount"] for row in expense_rows), Decimal("0")),
+        "expenses_total": sum((expense_amount(expense) for expense in invoice.billed_expenses()), Decimal("0")),
         "cost_lines": cost_lines,
         "costs_total": sum((Decimal(str(line["item"].total_amount or 0)) for line in cost_lines), Decimal("0")),
         "costs_layout": service.invoice_layout(invoice),
@@ -3646,12 +3756,16 @@ def _draft_failed(invoice_id, message, status=400, code="invalid"):
     return redirect(url_for("invoices.view_invoice", invoice_id=invoice_id))
 
 
-def _draft_for_action(invoice_id):
-    """The draft an action changes, or the refusal: not found, no permission, not a draft."""
+def _draft_for_action(invoice_id, finds_rates=False):
+    """The draft an action changes, or the refusal: not found, no permission, not a draft.
+
+    It is held until the action is saved. One that ``finds_rates`` may wait for a bank, so its service holds it later.
+    """
     invoice = Invoice.query.get_or_404(invoice_id)
     if not current_user.is_admin and invoice.created_by != current_user.id:
         return None, _draft_failed(invoice_id, _("You do not have permission to edit this invoice"), 403, "forbidden")
-    lock_invoice(invoice)  # it may be issued at the same moment
+    if not finds_rates:
+        lock_invoice(invoice)  # it may be issued at the same moment
     if invoice.status != "draft":
         return None, _draft_failed(
             invoice_id,
@@ -3766,10 +3880,17 @@ def _draft_error_answer(exc):
                 if exc.problem == problem:
                     return "invalid_value", text
         return "invalid_value", _("A value is not valid.")
-    answer = _costs_error_answer(exc)
+    answer = _costs_error_answer(exc) or _currency_error_answer(exc)
     if answer is not None:
         return answer
     return "invalid", _("This change could not be made to the draft.")
+
+
+def _currency_error_answer(exc):
+    """The error code and message for an amount that cannot be converted, or None."""
+    from app.services.invoice_fx_service import ConversionError
+
+    return (exc.code, exc.text) if isinstance(exc, ConversionError) else None
 
 
 def _costs_error_answer(exc):
@@ -3818,7 +3939,7 @@ def _draft_error(invoice, exc):
     db.session.rollback()
     current_app.logger.info("Draft action refused on invoice %s: %s", invoice.id, exc)
     code, message = _draft_error_answer(exc)
-    return _draft_failed(invoice.id, message, 400, code)
+    return _draft_failed(invoice.id, message, 409 if code == "draft_changed" else 400, code)
 
 
 def _remove_entry_action(invoice_id, item_id, entry_id, non_billable):
@@ -3907,7 +4028,7 @@ def draft_regroup(invoice_id):
     from app.services.invoice_time_service import InvoiceTimeError, InvoiceTimeService
     from app.utils.invoice_time_entry_items import HOURS_LAYOUT_LABELS, normalize_layout, normalize_template
 
-    invoice, refusal = _draft_for_action(invoice_id)
+    invoice, refusal = _draft_for_action(invoice_id, finds_rates=True)
     if refusal is not None:
         return refusal
     layout = normalize_layout(request.form.get("hours_layout"))
@@ -4213,7 +4334,7 @@ def draft_add_new_entries(invoice_id):
 
     from app.services.invoice_time_service import InvoiceTimeError, InvoiceTimeService
 
-    invoice, refusal = _draft_for_action(invoice_id)
+    invoice, refusal = _draft_for_action(invoice_id, finds_rates=True)
     if refusal is not None:
         return refusal
     entry_ids = None
@@ -4498,7 +4619,7 @@ def draft_remove_cost(invoice_id, cost_id):
     from app.services.invoice_costs_service import InvoiceCostsService
     from app.services.invoice_time_service import InvoiceTimeError
 
-    invoice, refusal = _draft_for_action(invoice_id)
+    invoice, refusal = _draft_for_action(invoice_id, finds_rates=True)
     if refusal is not None:
         return refusal
     cost = ProjectCost.query.filter_by(id=cost_id, invoice_id=invoice.id).first_or_404()
@@ -4519,7 +4640,7 @@ def draft_link_costs(invoice_id):
     from app.services.invoice_costs_service import InvoiceCostsService
     from app.services.invoice_time_service import InvoiceTimeError
 
-    invoice, refusal = _draft_for_action(invoice_id)
+    invoice, refusal = _draft_for_action(invoice_id, finds_rates=True)
     if refusal is not None:
         return refusal
     line_by_cost = {}
@@ -4549,7 +4670,7 @@ def draft_regroup_costs(invoice_id):
     from app.services.invoice_costs_service import COSTS_LAYOUT_LABELS, InvoiceCostsService, normalize_costs_layout
     from app.services.invoice_time_service import InvoiceTimeError
 
-    invoice, refusal = _draft_for_action(invoice_id)
+    invoice, refusal = _draft_for_action(invoice_id, finds_rates=True)
     if refusal is not None:
         return refusal
     layout = normalize_costs_layout(request.form.get("costs_layout"))

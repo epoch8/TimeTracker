@@ -8,6 +8,7 @@ from flask_login import current_user, login_required
 
 from app import db, log_event
 from app.models import Client, Invoice, Project, RecurringInvoice, Settings
+from app.services.invoice_fx_service import ConversionError
 from app.utils.db import safe_commit
 from app.utils.error_handling import DEFAULT_CLIENT_ERROR, client_error_payload, client_error_response
 from app.utils.module_helpers import module_enabled
@@ -286,6 +287,9 @@ def generate_invoice_now(recurring_id):
             return jsonify({"success": True, "invoice_id": invoice.id, "invoice_number": invoice.invoice_number})
         return jsonify({"error": "Failed to generate invoice"}), 400
 
+    except ConversionError as exc:
+        db.session.rollback()
+        return jsonify({"error": exc.text, "message": exc.text}), 409
     except Exception as e:
         logger.error(f"Error generating invoice from recurring template: {e}")
         return client_error_response(status=500)

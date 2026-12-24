@@ -66,6 +66,9 @@ class Settings(db.Model):
     )  # YYYY-MM-DD, MM/DD/YYYY, DD/MM/YYYY, DD.MM.YYYY
     time_format = db.Column(db.String(10), default="24h", nullable=False)  # 24h or 12h
     currency = db.Column(db.String(3), default="EUR", nullable=False)
+    # Central bank whose exchange rates are fetched, and the currency it publishes them in. Empty: nothing is fetched
+    exchange_rate_provider = db.Column(db.String(16), nullable=True)
+    exchange_rate_pivot = db.Column(db.String(3), nullable=True)
     rounding_minutes = db.Column(db.Integer, default=1, nullable=False)
     rounding_method = db.Column(db.String(10), default="nearest", nullable=False)
     rounding_minimum_minutes = db.Column(db.Integer, default=0, nullable=False)

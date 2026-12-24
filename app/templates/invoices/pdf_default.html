@@ -199,6 +199,11 @@
                         <td colspan="3" class="num">{{ _('Total Amount:') }}</td>
                         <td class="num">{{ format_money(invoice.total_amount) }}</td>
                     </tr>
+                    {% for line in invoice.rate_lines %}
+                    <tr>
+                        <td colspan="4" class="num"><small>{{ line }}</small></td>
+                    </tr>
+                    {% endfor %}
                 </tfoot>
             </table>
         </div>

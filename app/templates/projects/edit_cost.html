@@ -65,10 +65,8 @@
                             <div>
                                 <label for="currency_code" class="form-label">{{ _('Currency') }}</label>
                                 <select class="form-input" id="currency_code" name="currency_code">
-                                    <option value="EUR" {% if cost.currency_code == 'EUR' %}selected{% endif %}>EUR (€)</option>
-                                    <option value="USD" {% if cost.currency_code == 'USD' %}selected{% endif %}>USD ($)</option>
-                                    <option value="GBP" {% if cost.currency_code == 'GBP' %}selected{% endif %}>GBP (£)</option>
-                                    <option value="CHF" {% if cost.currency_code == 'CHF' %}selected{% endif %}>CHF (Fr)</option>
+                                    {% set selected = cost.currency_code %}
+                                    {% include 'components/_currency_options.html' %}
                                 </select>
                             </div>
                         </div>

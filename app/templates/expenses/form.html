@@ -102,10 +102,8 @@
                     </label>
                     <select name="currency_code" id="currency_code"
                             class="form-input">
-                        <option value="EUR" {% if not expense or expense.currency_code == 'EUR' %}selected{% endif %}>EUR</option>
-                        <option value="USD" {% if expense and expense.currency_code == 'USD' %}selected{% endif %}>USD</option>
-                        <option value="GBP" {% if expense and expense.currency_code == 'GBP' %}selected{% endif %}>GBP</option>
-                        <option value="CHF" {% if expense and expense.currency_code == 'CHF' %}selected{% endif %}>CHF</option>
+                        {% set selected = request.args.get('currency_code') or (expense.currency_code if expense else 'EUR') %}
+                        {% include 'components/_currency_options.html' %}
                     </select>
                 </div>
             </div>

@@ -13,6 +13,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
+from factories import ExpenseFactory, ProjectFactory
 from flask import g
 
 from app import db
@@ -156,6 +157,90 @@ def test_budget_currency_follows_settings(client, project):
     status = _get(client, f"/api/budget/status/{project.id}").get_json()
     assert status["consumed_amount"] == 6400.0
     assert status["costs_not_counted"] == {"EUR": 5000.0}
+
+
+def test_summary_of_projects_in_two_currencies_has_no_single_total(client, project):
+    ProjectFactory(client_id=project.client_id, budget_amount=Decimal("500"), currency_code="USD")
+    db.session.commit()
+    summary = _get(client, "/api/budget/summary").get_json()
+    assert summary["total_budget"] is summary["total_consumed"] is None
+    assert summary["by_currency"] == {
+        "EUR": {"total_budget": 10000.0, "total_consumed": 6000.0},
+        "USD": {"total_budget": 500.0, "total_consumed": 0.0},
+    }
+
+
+@pytest.mark.parametrize(
+    "currency, used, not_counted", [("USD", 6200.0, {"EUR": 100.0}), (None, 6100.0, {"USD": 200.0})]
+)
+def test_budget_in_the_currency_of_the_project(client, project, currency, used, not_counted):
+    """The setting is EUR. A project in USD counts and shows USD; without a currency nothing changes."""
+    project.currency_code = currency
+    _cost(project, "200", currency="USD")
+    _cost(project, "100", currency="EUR")
+    status = _get(client, f"/api/budget/status/{project.id}").get_json()
+    assert (status["consumed_amount"], status["costs_not_counted"]) == (used, not_counted)
+    summary = _get(client, "/api/budget/summary").get_json()
+    assert summary["by_currency"] == {currency or "EUR": {"total_budget": 10000.0, "total_consumed": used}}
+
+    shown, other = ("$", "€") if currency else ("€", "$")
+    for url in (f"/budget/project/{project.id}", f"/projects/{project.id}"):
+        html = _get(client, url).get_data(as_text=True)
+        assert f"{shown} 10,000.00" in html
+        assert f"{other} 10,000.00" not in html
+
+
+@pytest.mark.parametrize(
+    "currency, total, listed, used, notes",
+    [
+        ("USD", "$ 200.00", ">200.00 USD<", 6200.0, ["100.00", "130.00"]),
+        (None, "€ 300.00", ">300.00<", 6330.0, []),
+    ],
+)
+def test_totals_in_the_currency_of_the_project(client, project, currency, total, listed, used, notes):
+    """Costs of 200 USD and 100 EUR, an expense of 30 EUR: a project in USD says which EUR it leaves out"""
+    project.currency_code = currency
+    ExpenseFactory(project_fk=project, amount=Decimal("30"), tax_amount=Decimal("0"), currency_code="EUR")
+    _cost(project, "200", currency="usd")  # as the API may store it
+    _cost(project, "100", currency="EUR")
+
+    noted = []
+    for page, amount in (("", total), ("/dashboard", total), ("/costs", listed), ("/health", "Budget burn")):
+        html = _get(client, f"/projects/{project.id}{page}").get_data(as_text=True)
+        assert amount in html
+        added_up = re.search(r"[$€] 300\.00|>300\.00( USD)?<", html)
+        assert bool(added_up) is (currency is None and page != "/health")
+        noted += re.findall(r"Amounts in other currencies are not included:\s*EUR (\S+)\s*</p>", html)
+    assert sorted(set(noted)) == notes
+    assert len(noted) == (5 if notes else 0)  # the project page has it at the budget and at the costs
+    assert ProjectHealthService.get_health(project)["budget"]["consumed"] == used
+    assert project.to_dict()["amounts_not_counted"] == ({"EUR": 100.0} if notes else {})
+
+
+def test_hours_left_out_are_named_next_to_every_budget(client, project):
+    """60 h at the client's 50 fill the USD budget of the project, until the client's rate is said to be in EUR"""
+    project.currency_code, project.hourly_rate = "USD", None
+    project.client_obj.default_hourly_rate = Decimal("50")
+    db.session.commit()
+
+    def used():
+        status = _get(client, f"/api/budget/status/{project.id}").get_json()
+        burn = _get(client, f"/api/budget/burn-rate/{project.id}").get_json()
+        return status["consumed_amount"], status["costs_not_counted"], burn["period_total"]
+
+    mark, amount = "Amounts in other currencies are not included", "EUR 3,000.00"
+    pages = {"/budget/dashboard": amount, f"/projects/{project.id}": amount, "/projects": mark}
+    for url in pages:
+        assert mark not in _get(client, url).get_data(as_text=True)
+    assert used() == (3000.0, {}, 3000.0)
+
+    form = {"name": "Acme", "default_hourly_rate": "50", "currency_code": "EUR", "billable": "on"}
+    page = client.post(f"/clients/{project.client_id}/edit", data=form, follow_redirects=True).get_data(as_text=True)
+    assert "The hours of 1 project are at the client&#39;s rate in EUR" in page
+    for url, named in pages.items():
+        html = _get(client, url).get_data(as_text=True)
+        assert mark in html and named in html
+    assert used() == (0.0, {"EUR": 3000.0}, 0.0)
 
 
 def test_project_health_does_not_count_costs_twice(app, project):

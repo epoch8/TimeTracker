@@ -58,6 +58,9 @@ def _normalize_toastui_markdown(text):
 
 def register_template_filters(app):
     """Register custom template filters for the application"""
+    from app.utils.invoice_currency import currency_options
+
+    app.add_template_global(currency_options)
 
     @app.template_global("invoice_will_be")
     def invoice_will_be(invoice):

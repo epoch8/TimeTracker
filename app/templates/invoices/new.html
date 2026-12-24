@@ -34,7 +34,7 @@
     <input type="hidden" name="projects_touched" id="projects_touched" value="{{ '1' if (invoice or request.method == 'POST') else '' }}">
     <input type="hidden" name="from_project_id" id="from_project_id" value="{{ (selection.primary_project_id if selection and selection.primary_project_id else '') }}">
     {# The invoice's own project; the From and Bill to blocks read their defaults through it #}
-    <input type="hidden" name="project_id" id="project_id" value="{{ primary_project.id if primary_project else '' }}">
+    <input type="hidden" name="project_id" id="project_id" value="{{ (primary_project or projects | first).id if primary_project or projects else '' }}">
 
     {# 1. Who bills whom #}
     <section class="bg-card-light dark:bg-card-dark p-4 sm:p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm" id="stepOneWho">
@@ -57,8 +57,8 @@
             </div>
             <div class="min-w-0">
                 <label for="currency_code" class="form-label">{{ _('Currency') }}</label>
-                {% set current_currency = values.currency_code or (invoice.currency_code if invoice else (client_currencies.get(client.id|string, default_currency) if client else default_currency)) %}
-                <select name="currency_code" id="currency_code" class="form-input text-base min-h-[44px]" data-default-currency="{{ default_currency }}">
+                {% set current_currency = selection.currency if selection else (values.currency_code or default_currency) %}
+                <select name="currency_code" id="currency_code" class="form-input text-base min-h-[44px]" data-default-currency="{{ default_currency }}"{% if values.currency_code %} data-touched="1"{% endif %}>
                     {% for code in currency_choices %}
                     <option value="{{ code }}"{% if code == current_currency %} selected{% endif %}>{{ code }}</option>
                     {% endfor %}
@@ -66,7 +66,8 @@
             </div>
             {% if billing_enabled %}
             {% if invoice %}{% set mode = 'edit' %}{% set current_entity_id = invoice.billing_entity_id %}{% set current_account_id = invoice.payment_account_id %}
-            {% else %}{% set mode = 'create' %}{% set current_entity_id = posted.entity_id if posted else None %}{% set current_account_id = posted.account_id if posted else None %}{% endif %}
+            {% else %}{% set mode = 'create' %}{% set current_entity_id = None %}{% set current_account_id = None %}{% endif %}
+            {% if posted %}{% set current_entity_id = posted.entity_id %}{% set current_account_id = posted.account_id %}{% endif %}
             {% include 'billing_entities/_invoice_seller_fields.html' %}
             {% endif %}
             {% if client_entities_enabled %}
@@ -88,6 +89,7 @@
                 </div>
             </div>
             {% if invoice %}
+            {% set number_taken = posted and posted.taken %}
             <div class="min-w-0 md:col-span-2" id="stepOneNumberRow">
                 {% if billing_enabled %}
                 {% set series_mode = 'edit' %}{% set series_invoice = invoice %}
@@ -95,8 +97,8 @@
                 {% endif %}
                 <div data-legacy-number>
                 <label for="invoice_number" class="form-label">{{ _('Number') }}</label>
-                <input type="text" name="invoice_number" id="invoice_number" value="{{ posted.number if posted else (values.invoice_number or invoice.invoice_number) }}" class="form-input text-base min-h-[44px]{% if posted %} border-red-500{% endif %}"{% if posted %} aria-invalid="true"{% endif %}>
-                {% if posted %}
+                <input type="text" name="invoice_number" id="invoice_number" value="{{ posted.number if number_taken else (values.invoice_number or invoice.invoice_number) }}" class="form-input text-base min-h-[44px]{% if number_taken %} border-red-500{% endif %}"{% if number_taken %} aria-invalid="true"{% endif %}>
+                {% if number_taken %}
                 <div role="alert" class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-red-300 dark:border-red-700 bg-red-50 dark:bg-red-900/20 px-3 py-2 text-sm text-red-700 dark:text-red-300">
                     <span>{{ _('Number already taken by %(invoice)s', invoice=[posted.taken.number, posted.taken.client, posted.taken.date] | select | join(' · ')) }}</span>
                     {% if posted.next_free %}<button type="button" class="font-medium underline" data-use-number="{{ posted.next_free }}">{{ _('Use next free: %(number)s', number=posted.next_free) }}</button>{% endif %}
@@ -183,7 +185,7 @@
                 </div>
                 <div class="md:col-span-2 min-w-0">
                     <label for="terms" class="form-label">{{ _('Terms') }}</label>
-                    <textarea name="terms" id="terms" rows="3" class="form-input text-base"{% if invoice or values.terms %} data-touched="1"{% endif %}>{{ values.terms }}</textarea>
+                    <textarea name="terms" id="terms" rows="3" class="form-input text-base"{% if invoice or posted or values.terms %} data-touched="1"{% endif %}>{{ values.terms }}</textarea>
                 </div>
             </div>
         </details>
@@ -256,6 +258,9 @@
         <h2 class="text-lg font-semibold mb-4">{{ _('Project costs') }}</h2>
         <div id="stepOneCostsParts" aria-live="polite">{% if parts %}{{ parts.costs | safe }}{% endif %}</div>
     </section>
+
+    {# 3b. Exchange rates, when something is in another currency than the invoice #}
+    <div id="stepOneRates" class="scroll-mt-24" aria-live="polite">{% if parts %}{{ parts.rates | safe }}{% endif %}</div>
 
     {# 4. Before you create #}
     <div id="stepOneWarnings" aria-live="polite">{% if parts %}{{ parts.warnings | safe }}{% endif %}</div>
@@ -504,6 +509,9 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     });
     if (currencySel) currencySel.addEventListener('change', schedule);
+    // Picking a bank account can change the currency of the invoice without a change event of that field
+    var payToSel = document.getElementById('payment_account_id');
+    if (payToSel) payToSel.addEventListener('change', schedule);
     // Remove a line added by hand: marked here, deleted when step 1 is saved
     var removeLines = new Set(Array.prototype.map.call(form.querySelectorAll('input[name="remove_line_ids"]'), function (i) { return i.value; }));
     form.addEventListener('click', function (e) {
@@ -522,6 +530,11 @@ document.addEventListener('DOMContentLoaded', function () {
         setDate(endEl, end);
         syncPeriodFields();
         schedule();
+    });
+
+    // Exchange rates: a rate entered here is for this invoice only
+    form.addEventListener('change', function (e) {
+        if (e.target && e.target.classList.contains('js-rate')) schedule();
     });
 
     function values(selector) {
@@ -564,7 +577,7 @@ document.addEventListener('DOMContentLoaded', function () {
             from_project_id: fromProject.value,
             hours_layout: currentLayout,
             line_template: templateInput ? templateInput.value : '',
-            currency_code: currencySel ? currencySel.value : '',
+            currency_code: currencySel && touched(currencySel) ? currencySel.value : '',
             issue_date: issueEl && touched(issueEl) ? issueEl.value : '',
             remove_line_ids: Array.from(removeLines),
             expenses_costs_shown: form.querySelector('input[name="expenses_costs_shown"]') ? '1' : '',
@@ -575,6 +588,9 @@ document.addEventListener('DOMContentLoaded', function () {
             cost_seen: values('input[name="cost_seen"]'),
             costs_layout: (form.querySelector('.js-costs-layout:checked') || form.querySelector('input[name="costs_layout"]') || {}).value || ''
         };
+        form.querySelectorAll('input.js-rate, select.js-rate').forEach(function (el) {
+            if (el.type !== 'checkbox' || el.checked) b[el.name] = el.value;
+        });
         return b;
     }
     function schedule() {
@@ -599,6 +615,14 @@ document.addEventListener('DOMContentLoaded', function () {
             setPart('stepOneHoursParts', res.html.hours);
             setPart('stepOneExpensesParts', res.html.expenses);
             setPart('stepOneCostsParts', res.html.costs);
+            // A rate that is being typed stays; the field that had the focus gets it back
+            var focused = document.activeElement;
+            var rates = document.getElementById('stepOneRates');
+            if (!(rates.contains(focused) && focused.type === 'text')) {
+                setPart('stepOneRates', res.html.rates);
+                if (focused && focused.id && !focused.isConnected) (document.getElementById(focused.id) || rates).focus();
+            }
+            if (currencySel && !touched(currencySel)) currencySel.value = res.currency;
             setPart('stepOneWarnings', res.html.warnings);
             setPart('stepOneSummary', res.html.summary);
             setExamples(res.examples);

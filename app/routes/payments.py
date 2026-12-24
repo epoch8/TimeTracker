@@ -24,7 +24,7 @@ from app.services.payment_service import (
 )
 from app.utils.db import safe_commit
 from app.utils.excel_export import create_payments_list_excel
-from app.utils.invoice_currency import single_currency_totals, sum_by_currency
+from app.utils.invoice_currency import currency_totals_json, single_currency_totals, sum_by_currency, sum_in_currency
 from app.utils.module_helpers import module_enabled
 
 payments_bp = Blueprint("payments", __name__)
@@ -128,6 +128,13 @@ def list_payments():
 
     # Calculate summary statistics
     total_payments = len(payments)
+
+    # Status breakdown
+    completed_payments = [p for p in payments if p.status == "completed"]
+    pending_payments = [p for p in payments if p.status == "pending"]
+    failed_payments = [p for p in payments if p.status == "failed"]
+    refunded_payments = [p for p in payments if p.status == "refunded"]
+
     amounts = {
         "total_amount": lambda p: p.amount,
         "total_fees": lambda p: p.gateway_fee,
@@ -136,14 +143,7 @@ def list_payments():
         "pending_amount": lambda p: p.amount if p.status == "pending" else 0,
         "refunded_amount": lambda p: p.amount if p.status == "refunded" else 0,
     }
-    by_currency = sum_by_currency(payments, amounts, currency_of=lambda p: p.currency)
-
-    # Status breakdown
-    completed_payments = [p for p in payments if p.status == "completed"]
-    pending_payments = [p for p in payments if p.status == "pending"]
-    failed_payments = [p for p in payments if p.status == "failed"]
-    refunded_payments = [p for p in payments if p.status == "refunded"]
-
+    by_currency = sum_by_currency(payments, amounts)
     summary = {
         "total_payments": total_payments,
         "completed_count": len(completed_payments),
@@ -151,6 +151,7 @@ def list_payments():
         "failed_count": len(failed_payments),
         "refunded_count": len(refunded_payments),
         "by_currency": by_currency,
+        "total": sum_in_currency(payments, amounts, lambda p: p.payment_date, request.args.get("currency")),
         # One number each only while all amounts are in one currency, else None
         **{
             name: None if amount is None else float(amount)
@@ -588,39 +589,31 @@ def payment_stats():
     payments = query.options(joinedload(Payment.invoice)).all()
 
     # Calculate statistics
+    amounts = {
+        "total_amount": lambda p: p.amount,
+        "total_fees": lambda p: p.gateway_fee,
+        "total_net": lambda p: p.net_amount or p.amount,
+    }
     stats = {
         "total_payments": len(payments),
-        "total_amount": float(sum(p.amount for p in payments)),
-        "total_fees": float(sum(p.gateway_fee or Decimal("0") for p in payments)),
-        "total_net": float(sum(p.net_amount or p.amount for p in payments)),
-        "by_method": {},
-        "by_status": {},
-        "by_month": {},
+        **currency_totals_json(sum_by_currency(payments, amounts), amounts),
     }
 
-    # Group by payment method
-    for payment in payments:
-        method = payment.method or "Unknown"
-        if method not in stats["by_method"]:
-            stats["by_method"][method] = {"count": 0, "amount": 0}
-        stats["by_method"][method]["count"] += 1
-        stats["by_method"][method]["amount"] += float(payment.amount)
-
-    # Group by status
-    for payment in payments:
-        status = payment.status
-        if status not in stats["by_status"]:
-            stats["by_status"][status] = {"count": 0, "amount": 0}
-        stats["by_status"][status]["count"] += 1
-        stats["by_status"][status]["amount"] += float(payment.amount)
-
-    # Group by month
-    for payment in payments:
-        month_key = payment.payment_date.strftime("%Y-%m")
-        if month_key not in stats["by_month"]:
-            stats["by_month"][month_key] = {"count": 0, "amount": 0}
-        stats["by_month"][month_key]["count"] += 1
-        stats["by_month"][month_key]["amount"] += float(payment.amount)
+    # Group by payment method, status and month
+    groupings = {
+        "by_method": lambda p: p.method or "Unknown",
+        "by_status": lambda p: p.status,
+        "by_month": lambda p: p.payment_date.strftime("%Y-%m"),
+    }
+    amount = {"amount": lambda p: p.amount}
+    for name, group_of in groupings.items():
+        groups = {}
+        for payment in payments:
+            groups.setdefault(group_of(payment), []).append(payment)
+        stats[name] = {
+            key: {"count": len(group), **currency_totals_json(sum_by_currency(group, amount), amount)}
+            for key, group in groups.items()
+        }
 
     return jsonify(stats)
 
@@ -673,7 +666,7 @@ def export_payments_excel():
     payments = query.order_by(Payment.payment_date.desc()).all()
 
     # Create Excel file
-    output, filename = create_payments_list_excel(payments)
+    output, filename = create_payments_list_excel(payments, request.args.get("currency"))
 
     # Track Excel export event
     log_event("export.excel", user_id=current_user.id, export_type="payments_list", num_rows=len(payments))

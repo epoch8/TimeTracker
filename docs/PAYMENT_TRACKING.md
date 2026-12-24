@@ -68,7 +68,7 @@ Navigate to **Payments** to see all payments. The list view includes:
   - Total payment amount
   - Completed payments count and amount
   - Total gateway fees
-  - With payments in several currencies, one amount per currency (never added together)
+  - With payments in several currencies, one amount per currency and above them a total in the currency chosen under **Total in**, see [One total for several currencies](INVOICE_FEATURE_README.md#one-total-for-several-currencies)
 - Filterable table with:
   - Payment ID
   - Invoice number (clickable)
@@ -238,6 +238,7 @@ Returns JSON with:
 - Breakdown by payment method
 - Breakdown by status
 - Monthly statistics
+- `by_currency`, for the totals and in each breakdown item: the same amounts for each currency code. With several currencies, the single numbers next to it (`total_amount`, `total_fees`, `total_net`, `amount`) are `null`
 
 ## Database Schema
 

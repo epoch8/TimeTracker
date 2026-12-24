@@ -6,10 +6,46 @@ from flask_login import current_user, login_required
 from sqlalchemy import case, extract, func
 
 from app import db
-from app.models import Invoice, Payment, Project, Settings, Task, TimeEntry, User
+from app.models import Payment, Project, Settings, Task, TimeEntry, User
+from app.repositories import PaymentRepository
+from app.services.analytics_service import AnalyticsService
+from app.utils.invoice_currency import currency_totals_json, settings_currency, sum_by_currency
 from app.utils.module_helpers import module_enabled
+from app.utils.scope_filter import projects_with_hidden_rates
 
 analytics_bp = Blueprint("analytics", __name__)
+
+
+def _payment_totals(start_date, end_date, *group_by, status=None):
+    """Totals per currency of the payments the user may see, see ``PaymentRepository.get_totals_by_currency``"""
+    user_id = None if current_user.is_admin else current_user.id
+    return PaymentRepository().get_totals_by_currency(
+        start_date, end_date, group_by=group_by, status=status, user_id=user_id
+    )
+
+
+def _payment_chart(rows):
+    """Payment totals grouped by one column, as a chart needs them. A chart draws one currency.
+
+    Returns ``(value of the column, count, amount)`` rows in the currency to draw, which is the default one, or the
+    first when no payment is in it; that currency; and the amounts in every currency ``{code: {value: amount}}``.
+    """
+    rows_of = {}
+    for row in rows:
+        rows_of.setdefault(row[0], []).append(row)
+    totals = {value: sum_by_currency(found, {"amount": lambda row: row.amount}) for value, found in rows_of.items()}
+    codes = sorted({code for amounts in totals.values() for code in amounts})
+    default = settings_currency(Settings.get_settings())
+    currency = default if default in codes or not codes else codes[0]
+    by_currency = {
+        code: {str(value): float(amounts[code]["amount"]) for value, amounts in totals.items() if code in amounts}
+        for code in codes
+    }
+    results = [
+        (value, sum(row.payment_count for row in found), by_currency.get(currency, {}).get(str(value), 0))
+        for value, found in rows_of.items()
+    ]
+    return results, currency, by_currency
 
 
 @analytics_bp.route("/analytics")
@@ -616,7 +652,9 @@ def project_efficiency():
     start_date = end_date - timedelta(days=days)
 
     query = (
-        db.session.query(Project.name, func.sum(TimeEntry.duration_seconds).label("total_seconds"), Project.hourly_rate)
+        db.session.query(
+            Project.id, Project.name, func.sum(TimeEntry.duration_seconds).label("total_seconds"), Project.hourly_rate
+        )
         .join(TimeEntry)
         .filter(
             TimeEntry.end_time.isnot(None),
@@ -632,15 +670,18 @@ def project_efficiency():
         query = query.filter(TimeEntry.user_id == current_user.id)
 
     results = (
-        query.group_by(Project.name, Project.hourly_rate)
+        query.group_by(Project.id, Project.name, Project.hourly_rate)
         .order_by(func.sum(TimeEntry.duration_seconds).desc())
         .limit(8)
         .all()
     )
 
-    labels = [project for project, _, _ in results]
-    hours_data = [round(seconds / 3600, 2) for _, seconds, _ in results]
-    revenue_data = [round((seconds / 3600) * float(rate), 2) for _, seconds, rate in results]
+    hidden = projects_with_hidden_rates(current_user, [row.id for row in results])
+    labels = [row.name for row in results]
+    hours_data = [round(row.total_seconds / 3600, 2) for row in results]
+    revenue_data = [
+        None if row.id in hidden else round((row.total_seconds / 3600) * float(row.hourly_rate), 2) for row in results
+    ]
 
     return jsonify(
         {
@@ -793,18 +834,8 @@ def summary_with_comparison():
     billable_percentage = round((current_billable / current_hours * 100), 1) if current_hours > 0 else 0
 
     # Get payment data for the period
-    payment_query = db.session.query(
-        func.sum(Payment.amount).label("total_payments"), func.count(Payment.id).label("payment_count")
-    ).filter(Payment.payment_date >= start_date, Payment.payment_date <= end_date, Payment.status == "completed")
-
-    if not current_user.is_admin:
-        payment_query = (
-            payment_query.join(Invoice).join(Project).join(TimeEntry).filter(TimeEntry.user_id == current_user.id)
-        )
-
-    payment_result = payment_query.first()
-    total_payments = float(payment_result.total_payments or 0)
-    payment_count = payment_result.payment_count or 0
+    payment_rows = _payment_totals(start_date, end_date, status="completed")
+    amounts = {"total_payments": lambda row: row.amount}
 
     return jsonify(
         {
@@ -817,8 +848,8 @@ def summary_with_comparison():
             "active_projects": active_projects,
             "avg_daily_hours": avg_daily_hours,
             "billable_percentage": billable_percentage,
-            "total_payments": round(total_payments, 2),
-            "payment_count": payment_count,
+            "payment_count": sum(row.payment_count for row in payment_rows),
+            **currency_totals_json(sum_by_currency(payment_rows, amounts), amounts),
         }
     )
 
@@ -907,33 +938,8 @@ def revenue_metrics():
     end_date = datetime.now().date()
     start_date = end_date - timedelta(days=days)
 
-    settings = Settings.get_settings()
-    currency = settings.currency
-
-    # Get billable hours with rates
-    query = (
-        db.session.query(func.sum(TimeEntry.duration_seconds).label("total_seconds"), Project.hourly_rate)
-        .join(Project)
-        .filter(
-            TimeEntry.end_time.isnot(None),
-            TimeEntry.start_time >= start_date,
-            TimeEntry.start_time <= end_date,
-            TimeEntry.billable == True,
-            Project.billable == True,
-            Project.hourly_rate.isnot(None),
-        )
-    )
-
-    if not current_user.is_admin:
-        query = query.filter(TimeEntry.user_id == current_user.id)
-
-    results = query.group_by(Project.hourly_rate).all()
-
-    total_revenue = 0
-    for seconds, rate in results:
-        if seconds and rate:
-            hours = seconds / 3600
-            total_revenue += hours * float(rate)
+    revenue = AnalyticsService().get_potential_revenue(current_user, start_date, end_date, "total_revenue")
+    projects = revenue.pop("projects")
 
     # Get billable hours
     billable_query = db.session.query(func.sum(TimeEntry.duration_seconds).label("total_seconds")).filter(
@@ -949,52 +955,18 @@ def revenue_metrics():
     billable_seconds = billable_query.scalar() or 0
     billable_hours = round(billable_seconds / 3600, 1)
 
-    # Calculate average hourly rate
-    avg_hourly_rate = (total_revenue / billable_hours) if billable_hours > 0 else 0
-
-    # Get revenue by project
-    project_query = (
-        db.session.query(Project.name, func.sum(TimeEntry.duration_seconds).label("total_seconds"), Project.hourly_rate)
-        .join(TimeEntry)
-        .filter(
-            TimeEntry.end_time.isnot(None),
-            TimeEntry.start_time >= start_date,
-            TimeEntry.start_time <= end_date,
-            TimeEntry.billable == True,
-            Project.billable == True,
-            Project.hourly_rate.isnot(None),
-        )
-    )
-
-    if not current_user.is_admin:
-        project_query = project_query.filter(TimeEntry.user_id == current_user.id)
-
-    project_results = (
-        project_query.group_by(Project.name, Project.hourly_rate)
-        .order_by(func.sum(TimeEntry.duration_seconds).desc())
-        .limit(8)
-        .all()
-    )
-
-    project_labels = []
-    project_revenue = []
-
-    for project_name, seconds, rate in project_results:
-        project_labels.append(project_name)
-        if seconds and rate:
-            revenue = (seconds / 3600) * float(rate)
-            project_revenue.append(round(revenue, 2))
-        else:
-            project_revenue.append(0)
+    # The amounts of all projects and in one currency only: hours of a hidden project would make the average wrong
+    avg_hourly_rate = None
+    if revenue["total_revenue"] is not None and not revenue["amounts_hidden"]:
+        avg_hourly_rate = round(revenue["total_revenue"] / billable_hours, 2) if billable_hours > 0 else 0
 
     return jsonify(
         {
-            "total_revenue": round(total_revenue, 2),
+            **revenue,
             "billable_hours": billable_hours,
-            "avg_hourly_rate": round(avg_hourly_rate, 2),
-            "currency": currency,
-            "project_labels": project_labels,
-            "project_revenue": project_revenue,
+            "avg_hourly_rate": avg_hourly_rate,
+            "project_labels": [name for name, _amount in projects],
+            "project_revenue": [amount for _name, amount in projects],
         }
     )
 
@@ -1127,19 +1099,9 @@ def payments_over_time():
     end_date = datetime.now().date()
     start_date = end_date - timedelta(days=days)
 
-    # Build query
-    query = db.session.query(
-        func.date(Payment.payment_date).label("date"),
-        func.sum(Payment.amount).label("total_amount"),
-        func.count(Payment.id).label("payment_count"),
-    ).filter(Payment.payment_date >= start_date, Payment.payment_date <= end_date)
-
-    if not current_user.is_admin:
-        query = (
-            query.join(Invoice).join(Project).join(TimeEntry).filter(TimeEntry.user_id == current_user.id).distinct()
-        )
-
-    results = query.group_by(func.date(Payment.payment_date)).all()
+    results, currency, by_currency = _payment_chart(
+        _payment_totals(start_date, end_date, Payment.payment_date, status="completed")
+    )
 
     # Create date range and fill missing dates with 0
     date_data = {}
@@ -1149,7 +1111,7 @@ def payments_over_time():
         current_date += timedelta(days=1)
 
     # Fill in actual data
-    for date_obj, total_amount, _ in results:
+    for date_obj, _, total_amount in results:
         if date_obj:
             if isinstance(date_obj, str):
                 formatted_date = date_obj
@@ -1163,6 +1125,8 @@ def payments_over_time():
     return jsonify(
         {
             "labels": list(date_data.keys()),
+            "currency": currency,
+            "by_currency": by_currency,
             "datasets": [
                 {
                     "label": "Payments Received",
@@ -1186,16 +1150,7 @@ def payments_by_status():
     end_date = datetime.now().date()
     start_date = end_date - timedelta(days=days)
 
-    query = db.session.query(
-        Payment.status, func.count(Payment.id).label("count"), func.sum(Payment.amount).label("total_amount")
-    ).filter(Payment.payment_date >= start_date, Payment.payment_date <= end_date)
-
-    if not current_user.is_admin:
-        query = (
-            query.join(Invoice).join(Project).join(TimeEntry).filter(TimeEntry.user_id == current_user.id).distinct()
-        )
-
-    results = query.group_by(Payment.status).all()
+    results, currency, by_currency = _payment_chart(_payment_totals(start_date, end_date, Payment.status))
 
     labels = []
     counts = []
@@ -1212,6 +1167,8 @@ def payments_by_status():
     return jsonify(
         {
             "labels": labels,
+            "currency": currency,
+            "by_currency": by_currency,
             "count_dataset": {"label": "Payment Count", "data": counts, "backgroundColor": background_colors},
             "amount_dataset": {"label": "Total Amount", "data": amounts, "backgroundColor": background_colors},
         }
@@ -1227,16 +1184,9 @@ def payments_by_method():
     end_date = datetime.now().date()
     start_date = end_date - timedelta(days=days)
 
-    query = db.session.query(
-        Payment.method, func.count(Payment.id).label("count"), func.sum(Payment.amount).label("total_amount")
-    ).filter(Payment.payment_date >= start_date, Payment.payment_date <= end_date, Payment.method.isnot(None))
-
-    if not current_user.is_admin:
-        query = (
-            query.join(Invoice).join(Project).join(TimeEntry).filter(TimeEntry.user_id == current_user.id).distinct()
-        )
-
-    results = query.group_by(Payment.method).order_by(func.sum(Payment.amount).desc()).all()
+    rows = [row for row in _payment_totals(start_date, end_date, Payment.method) if row.method is not None]
+    results, currency, by_currency = _payment_chart(rows)
+    results.sort(key=lambda result: result[2], reverse=True)
 
     labels = []
     amounts = []
@@ -1260,6 +1210,8 @@ def payments_by_method():
     return jsonify(
         {
             "labels": labels,
+            "currency": currency,
+            "by_currency": by_currency,
             "datasets": [
                 {"label": "Amount", "data": amounts, "backgroundColor": colors[: len(labels)], "borderWidth": 2}
             ],
@@ -1280,71 +1232,37 @@ def payment_summary():
     prev_end_date = start_date - timedelta(days=1)
     prev_start_date = prev_end_date - timedelta(days=days)
 
-    # Current period query
-    current_query = db.session.query(
-        func.sum(Payment.amount).label("total_amount"),
-        func.count(Payment.id).label("payment_count"),
-        func.sum(Payment.gateway_fee).label("total_fees"),
-        func.sum(Payment.net_amount).label("total_net"),
-    ).filter(Payment.payment_date >= start_date, Payment.payment_date <= end_date)
+    rows = _payment_totals(start_date, end_date, Payment.status)
+    prev_rows = _payment_totals(prev_start_date, prev_end_date)
+    amounts = {
+        "total_amount": lambda row: row.amount,
+        "total_fees": lambda row: row.gateway_fee,
+        "total_net": lambda row: row.net_amount,
+        "completed_amount": lambda row: row.amount if row.status == "completed" else 0,
+        "pending_amount": lambda row: row.amount if row.status == "pending" else 0,
+    }
+    totals = currency_totals_json(sum_by_currency(rows, amounts), amounts)
+    current_amount = totals["total_amount"]
 
-    # Previous period query
-    prev_query = db.session.query(
-        func.sum(Payment.amount).label("total_amount"), func.count(Payment.id).label("payment_count")
-    ).filter(Payment.payment_date >= prev_start_date, Payment.payment_date <= prev_end_date)
-
-    if not current_user.is_admin:
-        current_query = (
-            current_query.join(Invoice).join(Project).join(TimeEntry).filter(TimeEntry.user_id == current_user.id)
-        )
-        prev_query = prev_query.join(Invoice).join(Project).join(TimeEntry).filter(TimeEntry.user_id == current_user.id)
-
-    current_result = current_query.first()
-    prev_result = prev_query.first()
-
-    current_amount = float(current_result.total_amount or 0)
-    prev_amount = float(prev_result.total_amount or 0)
-    amount_change = ((current_amount - prev_amount) / prev_amount * 100) if prev_amount > 0 else 0
-
-    current_count = current_result.payment_count or 0
-    prev_count = prev_result.payment_count or 0
+    current_count = sum(row.payment_count for row in rows)
+    prev_count = sum(row.payment_count for row in prev_rows)
     count_change = ((current_count - prev_count) / prev_count * 100) if prev_count > 0 else 0
 
-    total_fees = float(current_result.total_fees or 0)
-    total_net = float(current_result.total_net or 0)
-
-    # Get completed vs pending
-    status_query = db.session.query(Payment.status, func.sum(Payment.amount).label("amount")).filter(
-        Payment.payment_date >= start_date, Payment.payment_date <= end_date
-    )
-
-    if not current_user.is_admin:
-        status_query = (
-            status_query.join(Invoice).join(Project).join(TimeEntry).filter(TimeEntry.user_id == current_user.id)
-        )
-
-    status_results = status_query.group_by(Payment.status).all()
-
-    completed_amount = 0
-    pending_amount = 0
-
-    for status, amount in status_results:
-        if status == "completed":
-            completed_amount = float(amount or 0)
-        elif status == "pending":
-            pending_amount = float(amount or 0)
+    # Amounts in different currencies are not compared either
+    amount_change = avg_payment = None
+    if len(sum_by_currency([*rows, *prev_rows], {"amount": lambda row: row.amount})) <= 1:
+        prev_amount = float(sum(row.amount for row in prev_rows))
+        amount_change = round((current_amount - prev_amount) / prev_amount * 100, 1) if prev_amount > 0 else 0
+    if current_amount is not None:
+        avg_payment = round(current_amount / current_count, 2) if current_count > 0 else 0
 
     return jsonify(
         {
-            "total_amount": round(current_amount, 2),
-            "amount_change": round(amount_change, 1),
+            **totals,
+            "amount_change": amount_change,
             "payment_count": current_count,
             "count_change": round(count_change, 1),
-            "total_fees": round(total_fees, 2),
-            "total_net": round(total_net, 2),
-            "completed_amount": round(completed_amount, 2),
-            "pending_amount": round(pending_amount, 2),
-            "avg_payment": round(current_amount / current_count, 2) if current_count > 0 else 0,
+            "avg_payment": avg_payment,
         }
     )
 
@@ -1358,58 +1276,33 @@ def revenue_vs_payments():
     end_date = datetime.now().date()
     start_date = end_date - timedelta(days=days)
 
-    settings = Settings.get_settings()
-    currency = settings.currency
-
-    # Get billable revenue (potential)
-    revenue_query = (
-        db.session.query(func.sum(TimeEntry.duration_seconds).label("total_seconds"), Project.hourly_rate)
-        .join(Project)
-        .filter(
-            TimeEntry.end_time.isnot(None),
-            TimeEntry.start_time >= start_date,
-            TimeEntry.start_time <= end_date,
-            TimeEntry.billable == True,
-            Project.billable == True,
-            Project.hourly_rate.isnot(None),
-        )
-    )
-
-    if not current_user.is_admin:
-        revenue_query = revenue_query.filter(TimeEntry.user_id == current_user.id)
-
-    revenue_results = revenue_query.group_by(Project.hourly_rate).all()
-
-    potential_revenue = 0
-    for seconds, rate in revenue_results:
-        if seconds and rate:
-            hours = seconds / 3600
-            potential_revenue += hours * float(rate)
+    revenue = AnalyticsService().get_potential_revenue(current_user, start_date, end_date, "potential_revenue")
+    potential_revenue, currency = revenue["potential_revenue"], revenue["currency"]
 
     # Get actual payments
-    payment_query = db.session.query(func.sum(Payment.amount).label("total_amount")).filter(
-        Payment.payment_date >= start_date, Payment.payment_date <= end_date, Payment.status == "completed"
-    )
+    amounts = {"actual_payments": lambda row: row.amount}
+    payments = sum_by_currency(_payment_totals(start_date, end_date, status="completed"), amounts)
+    totals = currency_totals_json(payments, amounts)
 
-    if not current_user.is_admin:
-        payment_query = (
-            payment_query.join(Invoice).join(Project).join(TimeEntry).filter(TimeEntry.user_id == current_user.id)
-        )
+    # Payments are compared with the value of the hours only when all of both are known and in one currency
+    actual_payments = outstanding = collection_rate = None
+    if not set(payments) - {currency}:
+        actual_payments = totals["actual_payments"]
+        if potential_revenue is not None and not revenue["amounts_hidden"]:
+            outstanding = round(potential_revenue - actual_payments, 2)
+            collection_rate = round(actual_payments / potential_revenue * 100, 1) if potential_revenue > 0 else 0
 
-    actual_payments = payment_query.scalar() or 0
-    actual_payments = float(actual_payments)
-
-    collection_rate = (actual_payments / potential_revenue * 100) if potential_revenue > 0 else 0
-    outstanding = potential_revenue - actual_payments
-
+    received, hours = totals["by_currency"], revenue["by_currency"]
     return jsonify(
         {
-            "potential_revenue": round(potential_revenue, 2),
-            "actual_payments": round(actual_payments, 2),
-            "outstanding": round(outstanding, 2),
-            "collection_rate": round(collection_rate, 1),
+            "potential_revenue": potential_revenue,
+            "actual_payments": actual_payments,
+            "outstanding": outstanding,
+            "collection_rate": collection_rate,
             "currency": currency,
+            "by_currency": {c: {**hours.get(c, {}), **received.get(c, {})} for c in sorted({*hours, *received})},
+            "amounts_hidden": revenue["amounts_hidden"],
             "labels": ["Collected", "Outstanding"],
-            "data": [round(actual_payments, 2), round(outstanding, 2) if outstanding > 0 else 0],
+            "data": [] if outstanding is None else [actual_payments, max(outstanding, 0)],
         }
     )

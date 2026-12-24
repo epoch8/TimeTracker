@@ -121,6 +121,8 @@ flowchart TD
 - At most **one invoice per template per scheduler run**.
 - After generation, `next_run_date` advances from the **scheduled** due date (not from `issue_date`), so a late run does not permanently shift the cadence.
 - Monthly/yearly steps re-apply the preferred day (and month for yearly) from `start_date`, so a series starting on the 31st stays on month-end after February (e.g. 01-31 → 02-28 → 03-31).
+- When the hours need an [exchange rate](../INVOICE_FEATURE_README.md#invoices-in-another-currency) and there is none for the day, no invoice is created and `next_run_date` stays. The job tries again every day, and an invoice made on a later day needs the rate of that day. The person who made the template gets an email on the first one: enter the rate and press **Generate Now** the same day to keep the date. **Generate Now** and the API answer 409 with the reason. The last period is created too when this happens after `end_date`.
+- Hours in another currency than the template are converted, and with `auto_send` the client gets that invoice without anyone checking it first.
 - Empty drafts can still be created and the schedule advanced (no unbilled time, or auto-include off).
 - `template_id` exists on the model/API but is not exposed in the web create/edit forms.
 

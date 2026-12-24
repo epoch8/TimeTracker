@@ -21,7 +21,7 @@
                     <td class="p-1 whitespace-nowrap">{{ c.date|format_date }}</td>
                     <td class="p-1">{{ c.description }}</td>
                     <td class="p-1">{{ c.category or '' }}</td>
-                    <td class="p-1 text-right whitespace-nowrap">{{ "%.2f"|format(c.amount) }} {{ c.currency }}{% if c.other_currency %}{{ other_currency(c.currency, currency) }}{% endif %}</td>
+                    <td class="p-1 text-right whitespace-nowrap">{{ "%.2f"|format(c.amount) }} {{ c.currency }}{% if c.other_currency and c.billed.currency == currency %}{{ other_currency(c.currency, currency, c.billed.amount if summary.rates is not none else none) }}{% endif %}</td>
                     <td class="p-1">{{ status_badges(c.statuses) }}</td>
                 </tr>
                 {% endfor %}
@@ -36,7 +36,7 @@
             <label class="flex items-center gap-1 cursor-pointer"><input type="radio" class="js-costs-layout" name="costs_layout" value="{{ key }}"{% if summary.costs_layout == key %} checked{% endif %}> {{ _(label) }}</label>
             {% endfor %}
         </fieldset>
-        <p class="text-sm">{{ ngettext('Ticked costs, %(num)d line', 'Ticked costs, %(num)d lines', summary.cost_lines) }} <strong class="tabular-nums" data-costs-total>{{ "%.2f"|format(summary.costs_total) }} {{ currency }}</strong></p>
+        <p class="text-sm">{{ ngettext('Ticked costs, %(num)d line', 'Ticked costs, %(num)d lines', summary.cost_lines) }} <strong class="tabular-nums" data-costs-total>{% if summary.problem %}–{% else %}{{ "%.2f"|format(summary.costs_total) }} {{ currency }}{% endif %}</strong></p>
     </div>
     {% else %}
     <input type="hidden" name="costs_layout" value="{{ summary.costs_layout }}">

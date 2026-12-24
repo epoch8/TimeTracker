@@ -1,0 +1,9 @@
+{# Currency of a client or project; `selected` is the code chosen, `empty_label` and `currency_help` the texts #}
+<div>
+    <label for="currency_code" class="form-label">{{ _('Currency') }}</label>
+    <select id="currency_code" name="currency_code" class="form-input" aria-describedby="currencyHelp">
+        <option value="">{{ empty_label }}</option>
+        {% include 'components/_currency_options.html' %}
+    </select>
+    <p id="currencyHelp" class="text-xs text-text-muted-light dark:text-text-muted-dark mt-1">{{ currency_help }}</p>
+</div>

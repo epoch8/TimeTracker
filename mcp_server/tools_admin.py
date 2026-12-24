@@ -166,7 +166,8 @@ def register_admin_tools(mcp: FastMCP, *, allow_writes: bool = True) -> None:
 
     @mcp.tool(
         name="report_unbilled",
-        description="Unbilled hours and amount per project (matches invoice rate resolution).",
+        description="Unbilled hours and amount per project (matches invoice rate resolution). An amount in several "
+        "currencies is null: see by_currency.",
         annotations=ToolAnnotations(readOnlyHint=True),
     )
     def report_unbilled(
@@ -188,7 +189,8 @@ def register_admin_tools(mcp: FastMCP, *, allow_writes: bool = True) -> None:
 
     @mcp.tool(
         name="report_expenses",
-        description="Expense totals by project, user, and category for a period.",
+        description="Expense totals by project, user, and category for a period. An amount in several currencies is null: "
+        "see by_currency.",
         annotations=ToolAnnotations(readOnlyHint=True),
     )
     def report_expenses(

@@ -16,18 +16,19 @@
         + '<div class="flex flex-wrap gap-2 items-center">'
         +   '<a href="' + url_for("invoices.new_invoice") + '" class="btn btn-primary"><i class="fas fa-plus mr-2"></i>Create Invoice</a>'
         +   '<a href="' + url_for("recurring_invoices.list_recurring_invoices") + '" class="btn btn-secondary"><i class="fas fa-sync-alt mr-2"></i>Recurring</a>'
-        +   '<a href="' + url_for("invoices.export_invoices_excel") + '" class="btn btn-ghost"><i class="fas fa-file-excel mr-2"></i>Export</a>'
+        +   '<a href="' + url_for("invoices.export_invoices_excel", currency=summary.total.chosen) + '" class="btn btn-ghost"><i class="fas fa-file-excel mr-2"></i>Export</a>'
         + '</div>'
 ) }}
 
 {% set _inv_period_label = summary.period_label if summary is defined and summary.period_label is defined else _('All time') %}
 <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-6">
-    {{ info_card("Total Invoiced", currency_amounts(summary.by_currency, 'total_amount'), _inv_period_label) }}
-    {{ info_card("Total Paid", currency_amounts(summary.by_currency, 'paid_amount'), _inv_period_label) }}
-    {{ info_card("Outstanding", currency_amounts(summary.by_currency, 'outstanding_amount'), _inv_period_label) }}
-    {{ info_card("Overdue", currency_amounts(summary.by_currency, 'overdue_amount'), _inv_period_label) }}
+    {{ info_card("Total Invoiced", currency_amounts(summary.by_currency, 'total_amount', summary.total), _inv_period_label) }}
+    {{ info_card("Total Paid", currency_amounts(summary.by_currency, 'paid_amount', summary.total), _inv_period_label) }}
+    {{ info_card("Outstanding", currency_amounts(summary.by_currency, 'outstanding_amount', summary.total), _inv_period_label) }}
+    {{ info_card("Overdue", currency_amounts(summary.by_currency, 'overdue_amount', summary.total), _inv_period_label) }}
 </div>
 <p class="text-xs text-text-muted-light dark:text-text-muted-dark -mt-4 mb-6">{{ _('Summary covers all invoices (all-time), not the current filter.') }}</p>
+{% with total = summary.total %}{% include 'components/_currency_total.html' %}{% endwith %}
 
 {% set _inv_status = request.args.get('status', '') %}
 {% set _inv_payment = request.args.get('payment_status', '') %}
@@ -45,11 +46,12 @@
         {% if _inv_status %}<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs bg-primary/10 text-primary border border-primary/20">{{ _('Status') }}: {{ _inv_status }}</span>{% endif %}
         {% if _inv_payment %}<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs bg-primary/10 text-primary border border-primary/20">{{ _('Payment') }}: {{ _inv_payment }}</span>{% endif %}
         {% if _inv_search %}<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs bg-primary/10 text-primary border border-primary/20">{{ _('Search') }}: {{ _inv_search }}</span>{% endif %}
-        <a href="{{ url_for('invoices.list_invoices') }}" class="text-xs text-primary hover:underline self-center">{{ _('Clear filters') }}</a>
+        <a href="{{ url_for('invoices.list_invoices', currency=summary.total.chosen) }}" class="text-xs text-primary hover:underline self-center">{{ _('Clear filters') }}</a>
     </div>
     {% endif %}
     <div id="filterBody" class="{% if not _has_active_filters %}filter-collapsed{% endif %}">
     <form method="GET" class="grid grid-cols-1 md:grid-cols-4 gap-4" id="invoicesFilterForm" data-filter-form>
+        {% if summary.total.chosen %}<input type="hidden" name="currency" value="{{ summary.total.chosen }}">{% endif %}
         <div>
             <label for="status" class="form-label">Status</label>
             <div class="flex flex-wrap gap-2">
@@ -209,6 +211,11 @@ document.addEventListener('DOMContentLoaded', function() {
             params.payment_status = paymentStatusSelect.value;
         }
 
+        // Keep the currency chosen for the totals
+        if (form.elements.currency) {
+            params.currency = form.elements.currency.value;
+        }
+
         return params;
     }
 
@@ -347,6 +354,18 @@ document.addEventListener('DOMContentLoaded', function() {
             }
             applyFilters();
         });
+
+        // The filters change the address without loading the page, so another currency takes them from there
+        const totalForm = document.getElementById('totalCurrencyForm');
+        if (totalForm) {
+            totalForm.addEventListener('submit', (e) => {
+                e.preventDefault();
+                const params = new URLSearchParams(window.location.search);
+                params.set('currency', totalForm.elements.currency.value);
+                params.delete('page');
+                window.location.search = params.toString();
+            });
+        }
     });
 })();
 

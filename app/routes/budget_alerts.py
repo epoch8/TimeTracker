@@ -24,6 +24,7 @@ from app.utils.budget_forecasting import (
     get_budget_status,
 )
 from app.utils.hour_rates import round_money
+from app.utils.invoice_currency import currency_totals_json
 from app.utils.module_helpers import module_enabled
 from app.utils.scope_filter import projects_with_hidden_rates
 
@@ -366,24 +367,30 @@ def get_budget_summary():
             Project.id.in_(user_project_ids), Project.budget_amount.isnot(None), Project.status == "active"
         ).all()
 
-    used = Project.budget_consumed_amounts(projects)
     summary = {
         "total_projects": len(projects),
         "healthy": 0,
         "warning": 0,
         "critical": 0,
         "over_budget": 0,
-        # Rounded once, like the totals of the reports
-        "total_budget": float(sum(project.budget_amount for project in projects)),
-        "total_consumed": float(round_money(sum(used.values(), Decimal("0")))),
         "projects": [],
     }
 
+    used = Project.budget_consumed_amounts(projects)
+    by_currency = {}
+    default_currency = next((project.budget_currency() for project in projects if not project.effective_currency), None)
     for project in projects:
         budget_status = get_budget_status(project.id, float(round_money(used[project.id])))
         if budget_status:
+            code = budget_status["currency_code"] or default_currency
+            row = by_currency.setdefault(code, {"total_budget": Decimal("0"), "total_consumed": Decimal("0")})
+            row["total_budget"] += project.budget_amount
+            row["total_consumed"] += used[project.id]
             summary[budget_status["status"]] += 1
             summary["projects"].append(budget_status)
+    # Rounded once, like the totals of the reports; None in place of a total of several currencies
+    totals = {code: {name: round_money(row[name]) for name in row} for code, row in sorted(by_currency.items())}
+    summary.update(currency_totals_json(totals, ["total_budget", "total_consumed"]))
 
     # Get alert statistics
     if current_user.is_admin:

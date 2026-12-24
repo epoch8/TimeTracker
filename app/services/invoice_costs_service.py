@@ -19,6 +19,7 @@ from sqlalchemy.orm import joinedload
 
 from app import db
 from app.models import Expense, Invoice, InvoiceItem, ProjectCost, RecurringProjectCost
+from app.services.invoice_fx_service import InvoiceFx
 from app.services.invoice_time_service import (
     LINE_KIND_COST,
     LINE_KIND_MANUAL,
@@ -26,6 +27,7 @@ from app.services.invoice_time_service import (
     InvoiceTimeError,
     InvoiceTimeService,
 )
+from app.services.payment_service import lock_invoice
 
 COSTS_BY_COST = "cost"
 COSTS_BY_CATEGORY = "category"
@@ -287,17 +289,26 @@ class InvoiceCostsService:
         return ONE_LINE_DESCRIPTION
 
     def add_cost_lines(
-        self, invoice: Invoice, costs: Sequence[ProjectCost], layout: Optional[str] = None, position: int = None
+        self,
+        invoice: Invoice,
+        costs: Sequence[ProjectCost],
+        layout: Optional[str] = None,
+        position: int = None,
+        fx: Optional[InvoiceFx] = None,
     ) -> List[InvoiceItem]:
-        """Bill ``costs`` on new lines of a draft (after its other lines, or from ``position``). The caller commits."""
+        """Bill ``costs`` on new lines of a draft (after its other lines, or from ``position``). The caller commits.
+
+        Each cost is converted into the invoice's currency on its own, before they are added up.
+        """
         self.times._require_draft(invoice)
+        fx = fx or InvoiceFx.for_draft(invoice, costs)
         layout = normalize_costs_layout(layout) or self.invoice_layout(invoice)
         if invoice.id is None:
             db.session.flush()
         next_position = self.times._next_position(invoice) if position is None else position
         items = []
         for description, group in self.group_costs(costs, layout):
-            amount = sum((cost_amount(c) for c in group), Decimal("0"))
+            amount = sum((fx.convert(cost_amount(c), c.currency_code) for c in group), Decimal("0"))
             item = InvoiceItem(
                 invoice_id=invoice.id,
                 description=description,
@@ -306,9 +317,10 @@ class InvoiceCostsService:
                 position=next_position,
             )
             item.kind = LINE_KIND_COST
-            db.session.add(item)
             items.append((item, group))
             next_position += 1
+        fx.check_amounts(item for item, _group in items)
+        db.session.add_all(item for item, _group in items)
         db.session.flush()
         for item, group in items:
             for cost in group:
@@ -350,7 +362,13 @@ class InvoiceCostsService:
             return []
         return ProjectCost.query.filter(ProjectCost.invoice_id == invoice.id).all()
 
-    def refresh_cost_line(self, invoice: Invoice, item: InvoiceItem, removed: Decimal = Decimal("0")) -> str:
+    def refresh_cost_line(
+        self,
+        invoice: Invoice,
+        item: InvoiceItem,
+        removed: Decimal = Decimal("0"),
+        fx: Optional[InvoiceFx] = None,
+    ) -> str:
         """Bring a cost line in step with its costs after some were taken off. Returns ``updated`` or ``deleted``.
 
         A line left without costs is deleted. Otherwise its price is the sum of its costs; on a line
@@ -389,7 +407,8 @@ class InvoiceCostsService:
                 item.unit_price = max(price - step, Decimal("0")).quantize(MONEY)
         else:
             item.quantity = Decimal("1")
-            item.unit_price = sum((cost_amount(c) for c in costs), Decimal("0"))
+            fx = fx or InvoiceFx.for_draft(invoice, costs)
+            item.unit_price = sum((fx.convert(cost_amount(c), c.currency_code) for c in costs), Decimal("0"))
         if not item.description_edited:
             item.description = self.describe(costs, self.invoice_layout(invoice))
         item.total_amount = item.line_net
@@ -402,18 +421,20 @@ class InvoiceCostsService:
         self.times._require_draft(invoice)
         affected: Dict[int, Decimal] = {}
         count = 0
+        costs = [cost for cost in costs if cost.invoice_id == invoice.id]
+        lines = {cost.invoice_item_id for cost in costs} - {None}
+        fx = InvoiceFx.for_draft(invoice, [c for c in self.invoice_costs(invoice) if c.invoice_item_id in lines])
         for cost in costs:
-            if cost.invoice_id != invoice.id:
-                continue
             if cost.invoice_item_id:
-                affected[cost.invoice_item_id] = affected.get(cost.invoice_item_id, Decimal("0")) + cost_amount(cost)
+                amount = fx.convert(cost_amount(cost), cost.currency_code)
+                affected[cost.invoice_item_id] = affected.get(cost.invoice_item_id, Decimal("0")) + amount
             cost.unmark_as_invoiced()
             count += 1
         db.session.flush()
         for item_id, removed in affected.items():
             item = db.session.get(InvoiceItem, item_id)
             if item is not None and item.invoice_id == invoice.id:
-                self.refresh_cost_line(invoice, item, removed)
+                self.refresh_cost_line(invoice, item, removed, fx)
         invoice.calculate_totals()
         return count
 
@@ -481,6 +502,7 @@ class InvoiceCostsService:
         rebuilt = [i for i in lines if not (keep_edited and self.line_edited(i))]
         position = min((i.position or 0) for i in rebuilt) if rebuilt else None
         costs = [cost for item in rebuilt for cost in by_line.get(item.id, [])]
+        fx = InvoiceFx.for_draft(invoice, costs)
         for cost in costs:
             cost.invoice_item_id = None
         for item in rebuilt:
@@ -488,7 +510,7 @@ class InvoiceCostsService:
         db.session.flush()
         new_items = []
         if costs:
-            new_items = self.add_cost_lines(invoice, costs, layout, position=position)
+            new_items = self.add_cost_lines(invoice, costs, layout, position=position, fx=fx)
             self._shift_after(invoice, new_items, position)
         invoice.costs_layout = layout
         invoice.calculate_totals()
@@ -522,18 +544,33 @@ class InvoiceCostsService:
     # Step 1: bill the ticked expenses and costs
     # ------------------------------------------------------------------
     def add_to_draft(
-        self, invoice: Invoice, expenses: Iterable[Expense], costs: Iterable[ProjectCost], layout: Optional[str]
+        self,
+        invoice: Invoice,
+        expenses: Iterable[Expense],
+        costs: Iterable[ProjectCost],
+        layout: Optional[str],
+        fx: Optional[InvoiceFx] = None,
     ) -> Dict[str, int]:
-        """Bill these expenses and costs on a new draft. The caller commits."""
+        """Bill these expenses and costs on a new draft, at the rates in ``fx``. The caller commits."""
         expenses = list(expenses)
         costs = list(costs)
+        fx = fx or InvoiceFx.for_draft(invoice, [*expenses, *costs])
+        fx.check_amounts([], expenses)
         for expense in expenses:
             expense.mark_as_invoiced(invoice.id)
         layout = normalize_costs_layout(layout) or COSTS_BY_COST
         invoice.costs_layout = layout
-        lines = self.add_cost_lines(invoice, costs, layout) if costs else []
+        lines = self.add_cost_lines(invoice, costs, layout, fx=fx) if costs else []
         invoice.calculate_totals()
         return {"expenses": len(expenses), "costs": len(costs), "lines": len(lines)}
+
+    def release_expenses(self, invoice: Invoice, billed: Iterable[Expense]) -> int:
+        """Take the expenses off a draft that are not among ``billed``. Returns how many. The caller commits."""
+        kept = {expense.id for expense in billed}
+        released = [expense for expense in invoice.expenses if expense.id not in kept]
+        for expense in released:
+            expense.unmark_as_invoiced()
+        return len(released)
 
     def sync_draft(
         self,
@@ -541,20 +578,16 @@ class InvoiceCostsService:
         expenses: Iterable[Expense],
         costs: Iterable[ProjectCost],
         layout: Optional[str],
+        fx: InvoiceFx,
     ) -> Dict[str, int]:
         """Step 1 of a draft saved: it bills exactly these expenses and costs. The caller commits.
 
-        Expenses no longer ticked are unbilled, new ones are added. Cost lines are left alone when the
+        Expenses no longer ticked were released before, new ones are added. Cost lines are left alone when the
         costs and the layout did not change; otherwise they are built again (edits to them are lost).
         """
         self.times._require_draft(invoice)
-        wanted_expenses = {e.id: e for e in expenses}
-        released = added = 0
-        for expense in invoice.expenses.all():
-            if expense.id not in wanted_expenses:
-                expense.unmark_as_invoiced()
-                released += 1
-        for expense in wanted_expenses.values():
+        added = 0
+        for expense in {e.id: e for e in expenses}.values():
             if expense.invoice_id != invoice.id:
                 expense.mark_as_invoiced(invoice.id)
                 added += 1
@@ -572,15 +605,31 @@ class InvoiceCostsService:
             for item in lines:
                 db.session.delete(item)
             db.session.flush()
-            new_items = self.add_cost_lines(invoice, list(wanted_costs.values()), layout, position=position)
+            new_items = self.add_cost_lines(invoice, list(wanted_costs.values()), layout, position, fx)
             self._shift_after(invoice, new_items, position)
         invoice.costs_layout = layout
         invoice.calculate_totals()
-        return {"expenses_released": released, "expenses_added": added, "costs_rebuilt": int(costs_changed)}
+        return {"expenses_added": added, "costs_rebuilt": int(costs_changed)}
 
     # ------------------------------------------------------------------
     # Draft page
     # ------------------------------------------------------------------
+    @staticmethod
+    def expense_changed(expense: Expense, delete: bool = False) -> None:
+        """An expense was changed, or is deleted here: the total of a draft follows. The caller commits."""
+        invoice = expense.invoice
+        if delete:
+            if invoice is not None:
+                lock_invoice(invoice)
+                if InvoiceCostsService.issued_invoice(expense):  # meanwhile
+                    raise InvoiceCostsError(InvoiceCostsService.lock_message(expense, invoice))
+            db.session.delete(expense)
+            db.session.flush()
+        if invoice is not None and invoice.status == "draft" and expense.currency_code is not None:
+            # No currency, or an amount that does not fit, is refused by the commit, which the caller handles
+            with db.session.no_autoflush:
+                invoice.calculate_totals()
+
     def remove_expense(self, invoice: Invoice, expense: Expense) -> None:
         self.times._require_draft(invoice)
         if expense.invoice_id != invoice.id:

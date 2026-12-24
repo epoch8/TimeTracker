@@ -23,7 +23,7 @@ The Expense Tracking feature allows users to record, manage, and track business 
 ### Core Features
 
 - **Expense Recording**: Track expenses with detailed information including amount, category, vendor, and receipts
-- **Multi-Currency Support**: Record expenses in different currencies (EUR, USD, GBP, CHF)
+- **Multi-Currency Support**: Record expenses in the common currencies and in any other already in use. On an invoice in another currency they are [converted](INVOICE_FEATURE_README.md#invoices-in-another-currency)
 - **Tax Tracking**: Separate tax amount tracking for accurate financial reporting
 - **Receipt Management**: Upload and attach receipt files to expenses
 - **Approval Workflow**: Multi-stage approval process with admin oversight
@@ -248,7 +248,7 @@ Export filtered expenses to CSV format including:
 ### Dashboard Analytics
 
 The expense dashboard provides:
-- Total expense count and amount for date range
+- Total expense count and amount for date range. Expenses in several currencies are not added together: the total and each category show one amount per currency, as does the expense list
 - Pending approval count
 - Pending reimbursement count
 - Status breakdown (pending, approved, rejected, reimbursed)
@@ -474,7 +474,6 @@ Planned features for future releases:
 - Mileage tracking and calculation
 - Per diem calculations
 - Corporate card integration
-- Real-time currency conversion
 
 ## Support
 

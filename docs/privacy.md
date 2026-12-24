@@ -125,6 +125,7 @@ When you enable optional services, data is sent to:
 | Service | Data Sent | Purpose | Control |
 |---------|-----------|---------|---------|
 | Sentry | Errors, request context | Error monitoring | Set `SENTRY_DSN` |
+| Frankfurter (exchange rates) | Currency codes, the code of the chosen central bank and a date or a period | Exchange rates | Off by default; Admin → Exchange rates |
 | Install census | Anonymous install heartbeat | Field install overview | Disable via Admin / `ENABLE_TELEMETRY=false` |
 
 ### Self-Hosting

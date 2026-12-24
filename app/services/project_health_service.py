@@ -2,7 +2,7 @@
 
 from datetime import date, datetime, timedelta
 from decimal import Decimal
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from sqlalchemy import func
 
@@ -26,12 +26,7 @@ class ProjectHealthService:
 
         time_cost = float(project.billable_time_amount or 0)
         extra_costs = float(project.total_costs or 0)
-        expenses_total = float(
-            db.session.query(func.coalesce(func.sum(Expense.amount + func.coalesce(Expense.tax_amount, 0)), 0))
-            .filter(Expense.project_id == project.id)
-            .scalar()
-            or 0
-        )
+        expenses_total, not_counted = ProjectHealthService._expenses_and_not_counted(project)
         consumed = time_cost + extra_costs + expenses_total
         budget = float(project.budget_amount) if project.budget_amount else 0.0
         burn_pct = round((consumed / budget) * 100, 1) if budget else 0.0
@@ -84,6 +79,7 @@ class ProjectHealthService:
                 "amount": budget,
                 "consumed": round(consumed, 2),
                 "burn_percent": burn_pct,
+                "amounts_not_counted": not_counted,
             },
             "tasks": {
                 "total": total_tasks,
@@ -109,6 +105,20 @@ class ProjectHealthService:
             ],
             "weekly_spend": weekly,
         }
+
+    @staticmethod
+    def _expenses_and_not_counted(project: Project) -> Tuple[float, Dict[str, float]]:
+        """Expenses that count (in the project's currency when it has one), and all amounts left out by currency."""
+        amount = func.sum(Expense.amount + func.coalesce(Expense.tax_amount, 0))
+        query = db.session.query(Expense.currency_code, amount).filter(Expense.project_id == project.id)
+        counted, left_out = Decimal("0"), project.amounts_not_counted
+        for stored_code, total in query.group_by(Expense.currency_code):
+            code = stored_code.strip().upper()
+            if project.effective_currency in (None, code):
+                counted += Decimal(str(total))
+            else:
+                left_out[code] = round(left_out.get(code, 0.0) + float(total), 2)
+        return float(counted), dict(sorted(left_out.items()))
 
     @staticmethod
     def _weekly_spend(project: Project, weeks: int = 12) -> List[Dict[str, Any]]:

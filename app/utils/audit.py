@@ -55,6 +55,7 @@ TRACKED_MODELS = [
     "Mileage",
     "PerDiem",
     "RateOverride",
+    "ExchangeRate",
     "SavedFilter",
     "InvoiceTemplate",
     "InvoicePDFTemplate",

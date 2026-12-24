@@ -8,6 +8,7 @@ from app import db
 from app.constants import ProjectStatus, WebhookEvent
 from app.models import Project, TimeEntry
 from app.repositories import ClientRepository, ProjectRepository
+from app.services.project_currency_service import ProjectCurrencyService
 from app.utils.db import safe_commit
 from app.utils.event_bus import emit_event
 
@@ -42,6 +43,7 @@ class ProjectService:
         """
         self.project_repo = ProjectRepository()
         self.client_repo = ClientRepository()
+        self.currency_service = ProjectCurrencyService()
 
     def get_by_id(self, project_id: int) -> Optional[Project]:
         """
@@ -64,6 +66,7 @@ class ProjectService:
         budget_amount: Optional[float] = None,
         budget_threshold_percent: Optional[int] = None,
         billing_ref: Optional[str] = None,
+        currency_code: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Create a new project.
@@ -79,6 +82,10 @@ class ProjectService:
         from app.utils.billable import enforce_project_billable
 
         billable = enforce_project_billable(client, billable)
+
+        currency_error = self.currency_service.code_error(currency_code)
+        if currency_error:
+            return currency_error
 
         # Check for duplicate name
         existing = self.project_repo.find_one_by(name=name, client_id=client_id)
@@ -119,6 +126,7 @@ class ProjectService:
             billing_ref=billing_ref,
             status=ProjectStatus.ACTIVE.value,
             created_by=created_by,
+            currency_code=currency_code,
         )
 
         db.session.add(project)
@@ -140,7 +148,7 @@ class ProjectService:
         Update a project.
 
         Returns:
-            dict with 'success', 'message', and 'project' keys
+            dict with 'success', 'message', 'project' and 'warnings' keys
         """
         project = self.project_repo.get_by_id(project_id)
 
@@ -156,6 +164,11 @@ class ProjectService:
             desired_billable = kwargs.get("billable", project.billable)
             kwargs["billable"] = enforce_project_billable(client, desired_billable)
 
+        currency_error = self.currency_service.project_change_error(project, kwargs)
+        if currency_error:
+            return currency_error
+        currency_before = project.effective_currency
+
         # Update fields
         self.project_repo.update(project, **kwargs)
 
@@ -166,7 +179,16 @@ class ProjectService:
                 "error": "database_error",
             }
 
-        return {"success": True, "message": "Project updated successfully", "project": project}
+        currency = project.effective_currency
+        warnings = []
+        if currency and not currency_before:
+            warnings = self.currency_service.first_fill_warnings(currency, project.client_obj, project)
+        return {
+            "success": True,
+            "message": "Project updated successfully",
+            "project": project,
+            "warnings": warnings,
+        }
 
     def archive_project(self, project_id: int, user_id: int, reason: Optional[str] = None) -> Dict[str, Any]:
         """

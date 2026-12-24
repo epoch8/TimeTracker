@@ -42,6 +42,7 @@ from app.services import ProjectService
 from app.utils.db import safe_commit
 from app.utils.error_handling import DEFAULT_CLIENT_ERROR, client_error_payload, client_error_response, safe_log
 from app.utils.hour_rates import round_money
+from app.utils.invoice_currency import currency_total_json, currency_totals_json, sum_by_currency, sum_in_currency
 from app.utils.permissions import admin_or_permission_required, permission_required
 from app.utils.posthog_funnels import (
     track_onboarding_first_project,
@@ -174,6 +175,7 @@ def list_projects():
 
     with_budget = [project for project in result["projects"] if project.budget_amount]
     budget_used = {key: round_money(used) for key, used in Project.budget_consumed_amounts(with_budget).items()}
+    budget_incomplete = Project.ids_with_budget_costs_not_counted(with_budget)
 
     # Check if this is an AJAX request
     if request.headers.get("X-Requested-With") == "XMLHttpRequest":
@@ -185,6 +187,7 @@ def list_projects():
                 "projects/_projects_list.html",
                 projects=result["projects"],
                 budget_used=budget_used,
+                budget_incomplete=budget_incomplete,
                 pagination=result["pagination"],
                 pagination_url_params=pagination_url_params,
                 favorite_project_ids=favorite_project_ids,
@@ -199,6 +202,7 @@ def list_projects():
         "projects/list.html",
         projects=result["projects"],
         budget_used=budget_used,
+        budget_incomplete=budget_incomplete,
         pagination=result["pagination"],
         pagination_url_params=pagination_url_params,
         status=status or "all",  # Ensure status is always set
@@ -447,6 +451,7 @@ def create_project():
             budget_amount=float(budget_amount) if budget_amount else None,
             budget_threshold_percent=budget_threshold_percent or 80,
             billing_ref=billing_ref if billing_ref else None,
+            currency_code=request.form.get("currency_code"),
         )
 
         if not result.get("success"):
@@ -882,10 +887,17 @@ def project_dashboard(project_id):
         ]
 
     # === Cost Breakdown ===
-    cost_data = {"total_costs": project.total_costs, "billable_costs": project.total_billable_costs, "by_category": {}}
+    cost_data = {
+        "total_costs": project.total_costs,
+        "billable_costs": project.total_billable_costs,
+        "amounts_not_counted": project.amounts_not_counted,
+        "by_category": {},
+    }
 
     if hasattr(ProjectCost, "get_costs_by_category"):
-        cost_breakdown = ProjectCost.get_costs_by_category(project_id, start_date, end_date)
+        cost_breakdown = ProjectCost.get_costs_by_category(
+            project_id, start_date, end_date, currency_code=project.effective_currency
+        )
         cost_data["by_category"] = cost_breakdown
 
     return render_template(
@@ -1079,6 +1091,7 @@ def edit_project(project_id):
             budget_amount=float(budget_amount) if budget_amount else None,
             budget_threshold_percent=budget_threshold_percent,
             billing_ref=billing_ref if billing_ref else None,
+            **{key: request.form[key] for key in ("currency_code",) if key in request.form},
         )
 
         if not result.get("success"):
@@ -1138,6 +1151,8 @@ def edit_project(project_id):
         )
 
         flash(_('Project "%(name)s" updated successfully', name=name), "success")
+        for warning in result["warnings"]:
+            flash(warning, "warning")
         return redirect(url_for("projects.view_project", project_id=project.id))
 
     from app.services.custom_field_service import CustomFieldService
@@ -1733,12 +1748,15 @@ def list_costs(project_id):
     costs = query.order_by(ProjectCost.cost_date.desc()).all()
 
     # Get category breakdown
-    category_breakdown = ProjectCost.get_costs_by_category(project_id, start_date, end_date)
+    category_breakdown = ProjectCost.get_costs_by_category(
+        project_id, start_date, end_date, currency_code=project.effective_currency
+    )
 
     return render_template(
         "projects/costs.html",
         project=project,
         costs=costs,
+        totals=ProjectCost.add_up(costs, project.effective_currency),
         category_breakdown=category_breakdown,
         start_date=start_date_str,
         end_date=end_date_str,
@@ -1862,6 +1880,7 @@ def edit_cost(project_id, cost_id):
 
         # An issued invoice bills this cost: its amount, date and billable flag stay
         from app.services.invoice_costs_service import InvoiceCostsService
+        from app.services.invoice_fx_service import ConversionError, ensure_billed_rate
 
         locked = InvoiceCostsService().edit_lock(
             cost, amount=amount, date=cost_date, billable=billable, currency_code=currency_code
@@ -1875,6 +1894,11 @@ def edit_cost(project_id, cost_id):
                 ),
                 "error",
             )
+            return render_template("projects/edit_cost.html", project=project, cost=cost, **_cost_form_context(cost))
+        try:
+            ensure_billed_rate(cost, currency_code)
+        except ConversionError as exc:
+            flash(exc.text, "error")
             return render_template("projects/edit_cost.html", project=project, cost=cost, **_cost_form_context(cost))
 
         current_category_id = cost.category_id
@@ -2140,14 +2164,17 @@ def api_project_costs(project_id):
             pass
 
     costs = ProjectCost.get_project_costs(project_id, start_date, end_date)
-    total_costs = ProjectCost.get_total_costs(project_id, start_date, end_date)
-    billable_costs = ProjectCost.get_total_costs(project_id, start_date, end_date, billable_only=True)
+    amounts = {
+        "total_costs": lambda cost: cost.amount,
+        "billable_costs": lambda cost: cost.amount if cost.billable else 0,
+    }
+    total = sum_in_currency(costs, amounts, lambda cost: cost.cost_date, request.args.get("currency"))
 
     return jsonify(
         {
             "costs": [cost.to_dict() for cost in costs],
-            "total_costs": total_costs,
-            "billable_costs": billable_costs,
+            **currency_totals_json(sum_by_currency(costs, amounts), amounts),
+            **currency_total_json(total),
             "count": len(costs),
         }
     )

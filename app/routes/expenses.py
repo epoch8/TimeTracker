@@ -214,43 +214,8 @@ def list_expenses():
         users = User.query.filter_by(is_active=True).order_by(User.username).all()
 
     # Calculate totals for current filters (without pagination)
-    total_amount = 0
+    total_by_currency = Expense.get_totals_by_currency(query)
     total_count = query.count()
-
-    if total_count > 0:
-        total_query = db.session.query(db.func.sum(Expense.amount + db.func.coalesce(Expense.tax_amount, 0)))
-
-        # Apply same filters
-        if status:
-            total_query = total_query.filter(Expense.status == status)
-        if category:
-            total_query = total_query.filter(Expense.category == category)
-        if project_id:
-            total_query = total_query.filter(Expense.project_id == project_id)
-        if client_id:
-            total_query = total_query.filter(Expense.client_id == client_id)
-        if user_id and current_user.is_admin:
-            total_query = total_query.filter(Expense.user_id == user_id)
-        if start_date:
-            try:
-                start = datetime.strptime(start_date, "%Y-%m-%d").date()
-                total_query = total_query.filter(Expense.expense_date >= start)
-            except ValueError:
-                current_app.logger.debug("Invalid expense date filter ignored", exc_info=True)
-        if end_date:
-            try:
-                end = datetime.strptime(end_date, "%Y-%m-%d").date()
-                total_query = total_query.filter(Expense.expense_date <= end)
-            except ValueError:
-                current_app.logger.debug("Invalid expense date filter ignored", exc_info=True)
-
-        # Non-admin users restriction
-        if not current_user.is_admin:
-            total_query = total_query.filter(
-                db.or_(Expense.user_id == current_user.id, Expense.approved_by == current_user.id)
-            )
-
-        total_amount = total_query.scalar() or 0
 
     return render_template(
         "expenses/list.html",
@@ -262,7 +227,7 @@ def list_expenses():
         single_client=single_client,
         categories=categories,
         users=users,
-        total_amount=float(total_amount),
+        total_by_currency=total_by_currency,
         total_count=total_count,
         # Pass back filter values
         status=status,
@@ -609,6 +574,7 @@ def edit_expense(expense_id):
 
         # An issued invoice bills this expense: its amount, date, project and billable flag stay
         from app.services.invoice_costs_service import InvoiceCostsService
+        from app.services.invoice_fx_service import ConversionError, ensure_billed_rate
 
         locked = InvoiceCostsService().edit_lock(
             expense,
@@ -629,6 +595,11 @@ def edit_expense(expense_id):
                 "error",
             )
             return redirect(url_for("expenses.view_expense", expense_id=expense_id))
+        try:
+            ensure_billed_rate(expense, currency_code)
+        except ConversionError as exc:
+            flash(exc.text, "error")
+            return redirect(url_for("expenses.edit_expense", expense_id=expense_id, currency_code=currency_code))
 
         # Update expense fields
         expense.title = title
@@ -702,6 +673,7 @@ def edit_expense(expense_id):
                     flash(_("Error uploading receipt file."), "error")
 
         expense.updated_at = datetime.utcnow()
+        InvoiceCostsService.expense_changed(expense)
 
         if safe_commit(db):
             flash(_("Expense updated successfully"), "success")
@@ -750,6 +722,7 @@ def delete_expense(expense_id):
         return redirect(url_for("expenses.view_expense", expense_id=expense_id))
 
     try:
+        InvoiceCostsService.expense_changed(expense, delete=True)
         # Delete receipt file if exists
         if expense.receipt_path:
             try:
@@ -759,8 +732,6 @@ def delete_expense(expense_id):
                 safe_file_remove(file_path, current_app.logger)
             except Exception as e:
                 current_app.logger.warning("Could not access upload directory to delete receipt file: %s", e)
-
-        db.session.delete(expense)
 
         if safe_commit(db):
             flash(_("Expense deleted successfully"), "success")
@@ -818,6 +789,8 @@ def bulk_delete_expenses():
                 errors.append(f"'{expense.title or expense_id_str}': On an issued invoice")
                 continue
 
+            with db.session.begin_nested():  # when the database refuses one, the others are still deleted
+                InvoiceCostsService.expense_changed(expense, delete=True)
             # Delete receipt file if exists
             if expense.receipt_path:
                 try:
@@ -829,7 +802,6 @@ def bulk_delete_expenses():
                     current_app.logger.warning("Could not access upload directory to delete receipt file: %s", e)
 
             expense_title = expense.title or str(expense_id)
-            db.session.delete(expense)
             deleted_count += 1
 
         except Exception as e:
@@ -1276,14 +1248,7 @@ def dashboard():
     total_expenses = query.count()
 
     # Total amount
-    total_amount_query = db.session.query(db.func.sum(Expense.amount + db.func.coalesce(Expense.tax_amount, 0))).filter(
-        Expense.expense_date >= start_date, Expense.expense_date <= end_date
-    )
-
-    if not current_user.is_admin:
-        total_amount_query = total_amount_query.filter(Expense.user_id == current_user.id)
-
-    total_amount = total_amount_query.scalar() or 0
+    total_by_currency = Expense.get_totals_by_currency(query)
 
     # By status
     pending_count = query.filter_by(status="pending").count()
@@ -1307,7 +1272,7 @@ def dashboard():
     return render_template(
         "expenses/dashboard.html",
         total_expenses=total_expenses,
-        total_amount=float(total_amount),
+        total_by_currency=total_by_currency,
         pending_count=pending_count,
         approved_count=approved_count,
         rejected_count=rejected_count,

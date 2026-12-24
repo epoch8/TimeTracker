@@ -49,9 +49,10 @@
             <i class="fas fa-sack-dollar text-amber-500"></i>
             <span class="inline-flex items-center rounded px-2 py-0.5 text-xs font-medium bg-sky-100 text-sky-700"><i class="fas fa-info-circle mr-1"></i>Info</span>
         </div>
-        <div class="text-2xl font-semibold text-amber-600" id="totalRevenue">-</div>
+        <div class="text-2xl font-semibold text-amber-600 whitespace-pre-line" id="totalRevenue">-</div>
         <div class="text-xs text-text-muted-light dark:text-text-muted-dark">{{ _('Potential Revenue') }}</div>
         <div class="text-[11px] text-text-muted-light dark:text-text-muted-dark">{{ _('Avg rate:') }} <span id="avgHourlyRate">-</span></div>
+        <p id="revenueHiddenNote" class="hidden mt-1 text-xs text-text-muted-light dark:text-text-muted-dark">{{ _('Some amounts are not shown: you do not have access to the rates of those projects.') }}</p>
     </div>
     <div class="bg-card-light dark:bg-card-dark p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm">
         <div class="flex items-center justify-between mb-2">
@@ -123,6 +124,7 @@
     <div class="bg-card-light dark:bg-card-dark p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm">
         <h3 class="font-semibold mb-3"><i class="fas fa-chart-bar text-amber-500 mr-2"></i>{{ _('Revenue by Project') }}</h3>
         <div class="relative h-[300px]"><canvas id="revenueChart"></canvas></div>
+        <p id="revenueChartOthers" class="mt-2 text-xs text-text-muted-light dark:text-text-muted-dark"></p>
     </div>
 </div>
 
@@ -131,10 +133,12 @@
     <div class="lg:col-span-2 bg-card-light dark:bg-card-dark p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm">
         <h3 class="font-semibold mb-3"><i class="fas fa-money-bill-wave text-green-600 mr-2"></i>{{ _('Payments Over Time') }}</h3>
         <div class="relative h-[300px]"><canvas id="paymentsOverTimeChart"></canvas></div>
+        <p id="paymentsOverTimeChartOthers" class="mt-2 text-xs text-text-muted-light dark:text-text-muted-dark"></p>
     </div>
     <div class="bg-card-light dark:bg-card-dark p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm">
         <h3 class="font-semibold mb-3"><i class="fas fa-chart-pie text-emerald-600 mr-2"></i>{{ _('Payment Status') }}</h3>
         <div class="relative h-[300px]"><canvas id="paymentStatusChart"></canvas></div>
+        <p id="paymentStatusChartOthers" class="mt-2 text-xs text-text-muted-light dark:text-text-muted-dark"></p>
     </div>
 </div>
 
@@ -143,16 +147,18 @@
     <div class="bg-card-light dark:bg-card-dark p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm">
         <h3 class="font-semibold mb-3"><i class="fas fa-credit-card text-blue-600 mr-2"></i>{{ _('Payment Methods') }}</h3>
         <div class="relative h-[300px]"><canvas id="paymentMethodChart"></canvas></div>
+        <p id="paymentMethodChartOthers" class="mt-2 text-xs text-text-muted-light dark:text-text-muted-dark"></p>
     </div>
     <div class="bg-card-light dark:bg-card-dark p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm">
         <h3 class="font-semibold mb-3"><i class="fas fa-balance-scale text-indigo-600 mr-2"></i>{{ _('Revenue vs Payments') }}</h3>
         <div class="relative h-[300px]">
             <canvas id="revenueVsPaymentsChart"></canvas>
         </div>
+        <p id="revenueVsPaymentsChartOthers" class="mt-2 text-xs text-text-muted-light dark:text-text-muted-dark"></p>
         <div class="mt-4 grid grid-cols-2 gap-4 text-sm">
             <div>
                 <div class="text-xs text-text-muted-light dark:text-text-muted-dark">{{ _('Potential Revenue') }}</div>
-                <div class="text-lg font-semibold text-amber-600" id="potentialRevenue">-</div>
+                <div class="text-lg font-semibold text-amber-600 whitespace-pre-line" id="potentialRevenue">-</div>
             </div>
             <div>
                 <div class="text-xs text-text-muted-light dark:text-text-muted-dark">{{ _('Collection Rate') }}</div>
@@ -223,7 +229,9 @@
     "todo_label": {{ _('To Do')|tojson }},
     "review_label": {{ _('Review')|tojson }},
     "cancelled_label": {{ _('Cancelled')|tojson }},
-    "completion_rate_label": {{ _('Completion Rate (%)')|tojson }}
+    "completion_rate_label": {{ _('Completion Rate (%)')|tojson }},
+    "payments_label": {{ _('Payments')|tojson }},
+    "other_currencies": {{ _('Not in the chart')|tojson }}
 }
 </script>
 
@@ -247,7 +255,6 @@ class EnhancedAnalyticsDashboard {
         this.timeRange = 30;
         this.charts = {};
         this.summaryData = null;
-        this.currency = 'EUR';
         this.init();
     }
 
@@ -322,7 +329,6 @@ class EnhancedAnalyticsDashboard {
             const summaryData = await summaryResponse.json();
             const revenueData = await revenueResponse.json();
             this.summaryData = summaryData;
-            this.currency = revenueData.currency || 'EUR';
 
             // totals
             document.getElementById('totalHours').textContent = `${summaryData.total_hours}h`;
@@ -332,8 +338,9 @@ class EnhancedAnalyticsDashboard {
             this.updateChangeIndicator('billableHoursChange', summaryData.billable_hours_change);
             document.getElementById('billablePercentage').textContent = summaryData.billable_percentage;
 
-            document.getElementById('totalRevenue').textContent = `${this.currency} ${this.formatNumber(revenueData.total_revenue)}`;
-            document.getElementById('avgHourlyRate').textContent = `${this.currency} ${this.formatNumber(revenueData.avg_hourly_rate)}/h`;
+            document.getElementById('totalRevenue').textContent = this.formatAmounts(revenueData, 'total_revenue');
+            document.getElementById('avgHourlyRate').textContent = revenueData.avg_hourly_rate === null ? '-' : `${revenueData.currency} ${this.formatNumber(revenueData.avg_hourly_rate)}/h`;
+            document.getElementById('revenueHiddenNote').classList.toggle('hidden', !revenueData.amounts_hidden);
 
             document.getElementById('avgDailyHours').textContent = `${summaryData.avg_daily_hours}h`;
             document.getElementById('activeProjects').textContent = summaryData.active_projects;
@@ -485,15 +492,16 @@ class EnhancedAnalyticsDashboard {
                 return;
             }
             const data = await response.json();
+            this.showOtherCurrencies('revenueChartOthers', data, false);
         if (!data.project_labels || data.project_labels.length === 0) {
             const ctx = document.getElementById('revenueChart').getContext('2d');
             ctx.font = '14px sans-serif'; ctx.fillStyle = '#6b7280'; ctx.textAlign = 'center'; ctx.fillText('No revenue data available', ctx.canvas.width/2, ctx.canvas.height/2); return;
         }
             const ctx = document.getElementById('revenueChart').getContext('2d');
-            this.charts.revenue = new Chart(ctx, { type: 'bar', data: { labels: data.project_labels, datasets: [{ label: `${i18n_analytics.revenue_label || 'Revenue'} (${this.currency})`, data: data.project_revenue, backgroundColor: 'rgba(245, 158, 11, 0.8)', borderColor: '#f59e0b', borderWidth: 2 }] }, options: {
+            this.charts.revenue = new Chart(ctx, { type: 'bar', data: { labels: data.project_labels, datasets: [{ label: `${i18n_analytics.revenue_label || 'Revenue'} (${data.currency})`, data: data.project_revenue, backgroundColor: 'rgba(245, 158, 11, 0.8)', borderColor: '#f59e0b', borderWidth: 2 }] }, options: {
                 responsive: true, maintainAspectRatio: false,
-                plugins: { legend: { display: false }, tooltip: { backgroundColor: 'rgba(255,255,255,0.9)', titleColor: '#111827', bodyColor: '#6b7280', borderColor: '#e5e7eb', borderWidth: 1, padding: 12, callbacks: { label: (c) => `${this.currency} ${this.formatNumber(c.parsed.y)}` } } },
-                scales: { y: { beginAtZero: true, title: { display: true, text: `${i18n_analytics.revenue_label || 'Revenue'} (${this.currency})` } }, x: { ticks: { maxRotation: 45, minRotation: 45 } } }
+                plugins: { legend: { display: false }, tooltip: { backgroundColor: 'rgba(255,255,255,0.9)', titleColor: '#111827', bodyColor: '#6b7280', borderColor: '#e5e7eb', borderWidth: 1, padding: 12, callbacks: { label: (c) => `${data.currency} ${this.formatNumber(c.parsed.y)}` } } },
+                scales: { y: { beginAtZero: true, title: { display: true, text: `${i18n_analytics.revenue_label || 'Revenue'} (${data.currency})` } }, x: { ticks: { maxRotation: 45, minRotation: 45 } } }
             }});
         } catch (error) {
             console.error('Error loading revenue chart:', error);
@@ -569,6 +577,7 @@ class EnhancedAnalyticsDashboard {
                 return;
             }
             const data = await response.json();
+            this.showOtherCurrencies('paymentsOverTimeChartOthers', data, false);
         const ctx = document.getElementById('paymentsOverTimeChart').getContext('2d');
         this.charts.paymentsOverTime = new Chart(ctx, {
             type: 'line',
@@ -586,14 +595,14 @@ class EnhancedAnalyticsDashboard {
                         borderWidth: 1,
                         padding: 12,
                         callbacks: {
-                            label: (c) => `${this.currency} ${this.formatNumber(c.parsed.y)}`
+                            label: (c) => `${data.currency} ${this.formatNumber(c.parsed.y)}`
                         }
                     }
                 },
                 scales: {
                     y: {
                         beginAtZero: true,
-                        title: { display: true, text: `Amount (${this.currency})` },
+                        title: { display: true, text: `Amount (${data.currency})` },
                         grid: { color: '#f3f4f6' }
                     },
                     x: {
@@ -617,6 +626,7 @@ class EnhancedAnalyticsDashboard {
                 return;
             }
             const data = await response.json();
+            this.showOtherCurrencies('paymentStatusChartOthers', data, true);
         const ctx = document.getElementById('paymentStatusChart').getContext('2d');
         this.charts.paymentStatus = new Chart(ctx, {
             type: 'doughnut',
@@ -645,7 +655,7 @@ class EnhancedAnalyticsDashboard {
                             label: (ctx) => {
                                 const label = ctx.label || '';
                                 const value = ctx.parsed || 0;
-                                return `${label}: ${this.currency} ${this.formatNumber(value)}`;
+                                return `${label}: ${data.currency} ${this.formatNumber(value)}`;
                             }
                         }
                     }
@@ -665,6 +675,7 @@ class EnhancedAnalyticsDashboard {
                 return;
             }
             const data = await response.json();
+            this.showOtherCurrencies('paymentMethodChartOthers', data, true);
         const ctx = document.getElementById('paymentMethodChart').getContext('2d');
         this.charts.paymentMethod = new Chart(ctx, {
             type: 'bar',
@@ -682,14 +693,14 @@ class EnhancedAnalyticsDashboard {
                         borderWidth: 1,
                         padding: 12,
                         callbacks: {
-                            label: (c) => `${this.currency} ${this.formatNumber(c.parsed.y)}`
+                            label: (c) => `${data.currency} ${this.formatNumber(c.parsed.y)}`
                         }
                     }
                 },
                 scales: {
                     y: {
                         beginAtZero: true,
-                        title: { display: true, text: `Amount (${this.currency})` }
+                        title: { display: true, text: `Amount (${data.currency})` }
                     },
                     x: {
                         ticks: { maxRotation: 45, minRotation: 45 }
@@ -712,8 +723,13 @@ class EnhancedAnalyticsDashboard {
             const data = await response.json();
 
         // Update summary stats
-        document.getElementById('potentialRevenue').textContent = `${this.currency} ${this.formatNumber(data.potential_revenue)}`;
-        document.getElementById('collectionRate').textContent = `${data.collection_rate}%`;
+        document.getElementById('potentialRevenue').textContent = this.formatAmounts(data, 'potential_revenue');
+        // Payments that cannot be compared with the revenue are listed: they are in another currency, or a part of it is not shown
+        const comparable = data.collection_rate !== null;
+        const received = Object.entries(data.by_currency).filter(([, row]) => 'actual_payments' in row).map(([code, row]) => `${code} ${this.formatNumber(row.actual_payments)}`);
+        document.getElementById('collectionRate').textContent = comparable ? `${data.collection_rate}%` : '-';
+        document.getElementById('revenueVsPaymentsChartOthers').textContent = comparable || !received.length ? '' : `${i18n_analytics.payments_label || 'Payments'}: ${received.join(' · ')}`;
+        if (!comparable) return;
 
         const ctx = document.getElementById('revenueVsPaymentsChart').getContext('2d');
         this.charts.revenueVsPayments = new Chart(ctx, {
@@ -745,7 +761,7 @@ class EnhancedAnalyticsDashboard {
                                 const value = ctx.parsed || 0;
                                 const total = ctx.dataset.data.reduce((a, b) => a + b, 0);
                                 const pct = total > 0 ? ((value / total) * 100).toFixed(1) : 0;
-                                return `${label}: ${this.currency} ${this.formatNumber(value)} (${pct}%)`;
+                                return `${label}: ${data.currency} ${this.formatNumber(value)} (${pct}%)`;
                             }
                         }
                     }
@@ -789,6 +805,23 @@ class EnhancedAnalyticsDashboard {
         const blob = new Blob([csvContent], { type: 'text/csv' });
         const url = window.URL.createObjectURL(blob);
         const a = document.createElement('a'); a.href = url; a.download = `analytics-${new Date().toISOString().split('T')[0]}.csv`; a.click(); window.URL.revokeObjectURL(url);
+    }
+
+    // A chart draws one currency; the amounts in the others are listed below it
+    showOtherCurrencies(elementId, data, perLabel) {
+        const others = Object.entries(data.by_currency).filter(([code]) => code !== data.currency).flatMap(([code, amounts]) =>
+            perLabel
+                ? Object.entries(amounts).map(([label, amount]) => `${label.replace(/_/g, ' ')} ${code} ${this.formatNumber(amount)}`)
+                : `${code} ${this.formatNumber(Object.values(amounts).reduce((sum, amount) => sum + amount, 0))}`
+        );
+        document.getElementById(elementId).textContent = others.length ? `${i18n_analytics.other_currencies || 'Not in the chart'}: ${others.join(' · ')}` : '';
+    }
+
+    // One line for each currency; '-' for an amount that the user may not see
+    formatAmounts(data, name) {
+        if (data[name] !== null) return `${data.currency} ${this.formatNumber(data[name])}`;
+        const rows = Object.entries(data.by_currency).filter(([, row]) => name in row);
+        return rows.map(([code, row]) => `${code} ${this.formatNumber(row[name])}`).join('\n') || '-';
     }
 
     formatNumber(num) { return new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(num); }

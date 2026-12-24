@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from flask_babel import gettext as _
 
 from app import db
-from app.utils.invoice_currency import round_money
+from app.utils.invoice_currency import line_amount, round_money
 
 MAX_AMOUNT = Decimal("99999999.99")  # what the Numeric(10, 2) columns hold
 
@@ -91,13 +91,13 @@ class CreditNoteService:
                 discount_amount=line.discount_amount,
                 invoice_item_id=line.id,
             )
-            item.total_amount = line.line_net
+            item.total_amount = line_amount(line, invoice.fx_rates)
             items.append(item)
         for good in invoice.extra_goods:
             item = CreditNoteItem(cn.id, good.name, good.quantity, good.unit_price)
             item.total_amount = good.total_amount
             items.append(item)
-        for expense in invoice.expenses:
+        for expense in invoice.billed_expenses():
             items.append(CreditNoteItem(cn.id, expense.title, 1, expense.total_amount))
         items += cls._discount_items(cn, invoice, items)
         for position, item in enumerate(items):

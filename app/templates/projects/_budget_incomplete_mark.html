@@ -1,0 +1,5 @@
+{# Next to the percentage of a budget that leaves out amounts in other currencies #}
+{% if project.id in budget_incomplete %}
+{% set text = _('Amounts in other currencies are not included') %}
+<i class="fas fa-info-circle text-amber-600 dark:text-amber-400 ml-1" role="img" title="{{ text }}" aria-label="{{ text }}"></i>
+{% endif %}

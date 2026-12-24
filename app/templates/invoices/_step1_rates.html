@@ -1,0 +1,56 @@
+{# Step 1: the exchange rates of the invoice. Each can be changed for this invoice; one that is missing is entered here. #}
+{% macro rate_field(row) %}
+<div class="mt-2 flex flex-wrap items-end gap-3">
+    <div>
+        <label for="fx_rate_{{ row.code }}" class="form-label">{{ _('Exchange rate') }}</label>
+        <input type="text" inputmode="decimal" autocomplete="off" name="fx_rate_{{ row.code }}" id="fx_rate_{{ row.code }}" value="{{ row.typed.number if row.typed else '' }}"
+               class="form-input w-36 text-right js-rate{% if row.typed and row.typed.error %} form-input-error{% endif %}"{% if row.typed and row.typed.error %} aria-invalid="true" aria-describedby="fx_error_{{ row.code }}"{% endif %}{% if row.code == focus_rate %} autofocus{% endif %}>
+    </div>
+    <div>
+        <label for="fx_pair_{{ row.code }}" class="sr-only">{{ _('Direction of the rate') }}</label>
+        <select name="fx_pair_{{ row.code }}" id="fx_pair_{{ row.code }}" class="form-input js-rate">
+            {% for base, other in ((row.code, currency), (currency, row.code)) %}
+            <option value="{{ base }}/{{ other }}"{% if base == row.base %} selected{% endif %}>{{ _('%(code)s for 1 %(base)s', code=other, base=base) }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    {% if row.typed and row.typed.unusual %}
+    <label class="flex items-center gap-2 min-h-[44px] cursor-pointer">
+        <input type="checkbox" name="fx_ok_{{ row.code }}" id="fx_ok_{{ row.code }}" value="{{ row.typed.number }}" class="js-rate h-5 w-5"{% if row.typed.confirmed %} checked{% endif %}>
+        {{ _('This rate is right') }}
+    </label>
+    {% endif %}
+</div>
+{% if row.typed and row.typed.error %}<p class="mt-1 text-red-600 dark:text-red-400" id="fx_error_{{ row.code }}">{{ row.typed.error }}</p>{% endif %}
+{% endmacro %}
+{% if selection.renew_rates %}<input type="hidden" name="renew_rates" value="1" class="js-rate">{% endif %}
+{% if rate_rows or currency_missing %}
+<section class="bg-card-light dark:bg-card-dark p-4 sm:p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm text-sm" id="stepOneRateList">
+    <h2 class="text-lg font-semibold mb-2">{{ _('Exchange rates') }}</h2>
+    {% if currency_missing %}
+    <p class="text-amber-700 dark:text-amber-300" data-currency-missing>
+        {{ currency_missing.text }}
+        {% set owner = currency_missing.details %}
+        <a href="{{ url_for('projects.edit_project', project_id=owner.project_id) if owner.project_id else url_for('clients.edit_client', client_id=owner.client_id) }}" class="underline">{{ _('Set currency') }}</a>
+    </p>
+    {% endif %}
+    {% if selection.renew_rates %}<p>{{ _('The draft changes when you press "Save step 1".') }}</p>{% endif %}
+    {% for row in rate_rows %}
+    <div class="py-2" role="group" aria-label="{{ row.code }} – {{ currency }}" data-exchange-rate="{{ row.code }}">
+        {% if row.found %}
+        <strong class="tabular-nums">{{ row.found.text }}</strong>
+        <span class="text-text-muted-light dark:text-text-muted-dark">{% if row.published_on %}{{ _('rate of %(day)s', day=row.published_on|format_date) }}{% else %}{{ _('entered by hand') }}{% endif %}</span>
+        <details{% if row.typed %} open{% endif %}>
+            <summary class="cursor-pointer text-primary dark:text-blue-400">{{ _('Change') }}</summary>
+            {{ rate_field(row) }}
+            <p class="mt-1 text-xs text-text-muted-light dark:text-text-muted-dark">{{ _('Only for this invoice. Leave it empty to use the rate that was found.') if row.published_on else _('Only for this invoice.') }}</p>
+        </details>
+        {% else %}
+        <p class="text-amber-700 dark:text-amber-300">{% if row.typed and row.typed.error %}{{ row.code }} – {{ currency }}{% else %}{{ _('There is no exchange rate from %(code)s to %(currency)s on %(day)s. Enter it here.', code=row.code, currency=currency, day=selection.issue_date|format_date) }}{% endif %}</p>
+        {% if settings.exchange_rate_provider and not (row.typed and row.typed.error) %}<p>{{ _('The bank has no rate for this day yet, or it did not answer. Enter the rate, or try again in a few minutes.') }}</p>{% endif %}
+        {{ rate_field(row) }}
+        {% endif %}
+    </div>
+    {% endfor %}
+</section>
+{% endif %}

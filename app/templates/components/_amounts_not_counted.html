@@ -1,0 +1,8 @@
+{# Costs and hours in other currencies than the amounts above; `not_counted` is {code: amount}, `not_counted_label` another text #}
+{% if not_counted %}
+<p class="text-sm text-text-muted-light dark:text-text-muted-dark mt-1 mb-4">
+    <i class="fas fa-info-circle mr-1"></i>
+    {{ not_counted_label or _('Amounts in other currencies are not included:') }}
+    {% for code, amount in not_counted.items() %}{% if not loop.first %} + {% endif %}{{ code }} {{ "{:,.2f}".format(amount) }}{% endfor %}
+</p>
+{% endif %}

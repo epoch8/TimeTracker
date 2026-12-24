@@ -28,7 +28,9 @@ from flask_babel import gettext as _
 
 from app import db
 from app.models import InvoicePDFTemplate, QuotePDFTemplate, Settings
+from app.utils.invoice_currency import billed_expenses
 from app.utils.invoice_numbering import pdf_display_number
+from app.utils.pdf_template_schema import add_rate_lines
 
 try:
     from babel.dates import format_date as babel_format_date
@@ -594,6 +596,7 @@ class InvoicePDFGenerator:
             f"[PDF_EXPORT] Preparing template context - PageSize: '{self.page_size}', InvoiceID: {invoice_id}"
         )
         data_context = self._prepare_template_context()
+        add_rate_lines(template_json_dict, data_context["invoice"].rate_lines)
 
         # Render PDF using ReportLab
         current_app.logger.info(
@@ -670,15 +673,8 @@ class InvoicePDFGenerator:
         except Exception:
             invoice_wrapper.extra_goods = []
 
-        try:
-            if hasattr(self.invoice, "expenses") and hasattr(self.invoice.expenses, "all"):
-                invoice_wrapper.expenses = self.invoice.expenses.all()
-            else:
-                invoice_wrapper.expenses = (
-                    list(self.invoice.expenses) if hasattr(self.invoice, "expenses") and self.invoice.expenses else []
-                )
-        except Exception:
-            invoice_wrapper.expenses = []
+        invoice_wrapper.expenses = billed_expenses(self.invoice)
+        invoice_wrapper.rate_lines = getattr(self.invoice, "rate_lines", [])
 
         # Build combined all_line_items for PDF table (items + extra_goods + expenses)
         # Each entry has: description, quantity, unit_price, total_amount
@@ -999,15 +995,8 @@ class InvoicePDFGenerator:
         invoice_data.items = invoice_items
         invoice_data.extra_goods = invoice_extra_goods
 
-        # Convert expenses from Query to list
-        try:
-            if hasattr(self.invoice, "expenses") and hasattr(self.invoice.expenses, "all"):
-                invoice_expenses = self.invoice.expenses.all()
-            else:
-                invoice_expenses = list(self.invoice.expenses) if self.invoice.expenses else []
-        except Exception:
-            invoice_expenses = []
-        invoice_data.expenses = invoice_expenses
+        # The expenses as a list, with their amounts in the currency of the invoice
+        invoice_data.expenses = billed_expenses(self.invoice)
 
         # Load decorative images
         try:
@@ -1391,6 +1380,8 @@ class InvoicePDFGenerator:
             <td class="num">{self._format_currency(self.invoice.total_amount)}</td>
         </tr>
         """)
+        for line in getattr(self.invoice, "rate_lines", []):
+            rows.append(f'<tr><td colspan="4" class="num"><small>{self._escape(str(line))}</small></td></tr>')
 
         return "".join(rows)
 

@@ -12,7 +12,7 @@ The Project Costs feature allows you to track expenses beyond hourly work on pro
 - **Delete Costs**: Remove costs that haven't been invoiced yet
 - **Categories**: Organize costs by category. Costs use the same list as expenses: **Admin → Expense Categories**. The forms offer the active categories; a cost keeps its category after that category is deactivated
 - **Billable Status**: Mark costs as billable or non-billable to clients
-- **Multiple Currencies**: Support for EUR, USD, GBP, CHF
+- **Multiple Currencies**: The common currencies and any other already in use. On an invoice in another currency a cost is [converted](../INVOICE_FEATURE_README.md#invoices-in-another-currency)
 
 ### 2. Project View Integration
 - **Cost Summary**: View total costs, billable costs, and total project value
@@ -76,7 +76,7 @@ The API (`/api/v1/projects/<id>/costs`, `/api/v1/project-costs/<id>`, recurring 
    - Category (required, from Expense Categories)
    - Amount (required)
    - Date (required)
-   - Currency (default: EUR)
+   - Currency (default: the currency of the project or its client, else EUR)
    - Notes (optional)
    - Billable checkbox (default: checked)
 5. Click "Add Cost"
@@ -117,11 +117,15 @@ The project view now shows:
 - `POST /projects/<id>/costs/<cost_id>/edit` - Update a cost
 - `POST /projects/<id>/costs/<cost_id>/delete` - Delete a cost
 - `GET /api/projects/<id>/costs` - Get costs as JSON
+  - `total_costs` and `billable_costs` are `null` when the costs are in several currencies; `by_currency` has both for each currency code
+  - `total` has both in one currency, `total_currency`, each cost converted at the exchange rate of its own date. `?currency=USD` chooses it; without it, it is the currency of all costs or the one of **Settings → currency**
+  - `total` is `null` when a rate is missing; `missing_rates` lists them as `{"currency": "GBP", "date": "2026-12-11"}`
 
 ### Project Model Properties
 - `project.total_costs` - Total of all costs
 - `project.total_billable_costs` - Total of billable costs
 - `project.total_project_value` - Billable hours + billable costs
+- `project.amounts_not_counted` - Amounts in other currencies that these totals leave out when the project or its client has a currency
 
 ## Migration
 
@@ -186,9 +190,8 @@ Potential future improvements:
 3. **Cost Budgets**: Set and track budgets specifically for costs
 4. **Cost Analytics**: Advanced analytics and visualizations for costs
 5. **Recurring Costs**: Support for recurring project costs
-6. **Multi-currency Conversion**: Automatic currency conversion
-7. **Export Costs**: Export costs to CSV/PDF
-8. **Cost Templates**: Create templates for common costs
+6. **Export Costs**: Export costs to CSV/PDF
+7. **Cost Templates**: Create templates for common costs
 
 ## Light Look and Feel
 

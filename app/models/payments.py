@@ -36,6 +36,11 @@ class Payment(db.Model):
     def __repr__(self):
         return f"<Payment {self.amount} {self.currency or 'EUR'} for invoice {self.invoice_id}>"
 
+    @property
+    def currency_code(self) -> str:
+        """Currency of the amount: a payment saved without one is in the currency of its invoice."""
+        return self.currency or self.invoice.currency_code
+
     def calculate_net_amount(self):
         """Calculate net amount after fees"""
         if self.gateway_fee:

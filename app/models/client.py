@@ -1,9 +1,11 @@
 import json
 import secrets
+from collections import defaultdict
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, Dict, Optional
 
+from sqlalchemy.orm import validates
 from sqlalchemy.orm.attributes import flag_modified
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -37,6 +39,8 @@ class Client(db.Model):
     codice_fiscale = db.Column(db.String(16), nullable=True)
     provincia = db.Column(db.String(2), nullable=True)
     default_hourly_rate = db.Column(db.Numeric(9, 2), nullable=True)
+    # Currency of the client's rate, and of its projects without one of their own; empty: none chosen
+    currency_code = db.Column(db.String(3), nullable=True)
     # When False, projects and time entries for this client cannot be billable.
     billable = db.Column(db.Boolean, default=True, nullable=False)
     status = db.Column(db.String(20), default="active", nullable=False)  # 'active' or 'inactive'
@@ -92,6 +96,7 @@ class Client(db.Model):
         custom_fields=None,
         created_by=None,
         billable=True,
+        currency_code=None,
     ):
         """Create a Client.
 
@@ -126,6 +131,13 @@ class Client(db.Model):
             self.prepaid_reset_day = 1
         self.custom_fields = custom_fields
         self.created_by = created_by
+        self.currency_code = currency_code
+
+    @validates("currency_code")
+    def _clean_currency_code(self, _key: str, value: Optional[str]) -> Optional[str]:
+        from app.utils.invoice_currency import clean_currency_code
+
+        return clean_currency_code(value)
 
     def __repr__(self):
         return f"<Client {self.name}>"
@@ -164,10 +176,21 @@ class Client(db.Model):
     @property
     def estimated_total_cost(self):
         """Calculate estimated total cost based on billable hours and rates"""
-        from app.utils.hour_rates import billable_hours_amount, round_money
+        return float(sum(self.estimated_costs_by_currency.values(), Decimal("0")))
 
-        amounts = billable_hours_amount([project.id for project in self.projects if project.billable])
-        return float(round_money(sum(amounts.values(), Decimal("0"))))
+    @property
+    def estimated_costs_by_currency(self) -> Dict[Optional[str], Decimal]:
+        """``estimated_total_cost`` per currency; the code is None for projects without a currency"""
+        from app.utils.hour_rates import billable_hours_amount, hours_in_other_currency, round_money
+
+        projects = {project.id: project for project in self.projects if project.billable}
+        amounts = defaultdict(Decimal)
+        for project_id, amount in billable_hours_amount(projects).items():
+            amounts[projects[project_id].effective_currency] += amount
+        for others in hours_in_other_currency(projects.values()).values():
+            for code, amount in others.items():
+                amounts[code] += amount
+        return {code: round_money(amounts[code]) for code in sorted(amounts, key=str) if amounts[code]}
 
     def estimated_total_cost_visible_to(self, user: Any) -> bool:
         """Return False if the estimated cost contains an amount for hours that user must not see"""
@@ -329,6 +352,7 @@ class Client(db.Model):
             "codice_fiscale": getattr(self, "codice_fiscale", None),
             "provincia": getattr(self, "provincia", None),
             "default_hourly_rate": str(self.default_hourly_rate) if self.default_hourly_rate else None,
+            "currency_code": self.currency_code,
             "billable": bool(getattr(self, "billable", True)),
             "status": self.status,
             "is_active": self.is_active,

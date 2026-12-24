@@ -204,6 +204,7 @@ The Admin Settings page has multiple sections. Configure what you need:
 3. **Set billing defaults**:
    - **Default Hourly Rate**: Your rate for this client (e.g., `100.00`)
    - This will auto-populate when creating projects
+   - **Currency** (optional): Currency of the rate and of the client's projects; when empty, the default currency from Settings applies
 
 4. **Click Create** to save the client
 
@@ -219,6 +220,7 @@ The Admin Settings page has multiple sections. Configure what you need:
 3. **Billing information**:
    - **Billable**: Toggle on if you'll invoice this project
    - **Hourly Rate**: Auto-filled from client (can override)
+   - **Currency** (optional): Currency of the project's rates and budget; when empty, the client's currency applies
    - **Estimated Hours**: Optional project estimate
 
 4. **Advanced settings** (optional):

@@ -34,7 +34,9 @@
             <div class="text-sm text-text-muted-light dark:text-text-muted-dark">{{ _('%(hours)s h of them from the prepaid plan', hours=hours_label(summary.prepaid_hours)) }}</div>
             {% endif %}
             {% endif %}
-            {% if summary.draft %}
+            {% if summary.problem %}
+            <p class="text-sm pt-2" data-summary-problem>{{ _('The amounts show here once the currency is filled in.') if currency_missing else _('The amounts show here once every exchange rate is known.') }}</p>
+            {% elif summary.draft %}
             {% set d = summary.draft %}
             <div class="text-sm text-text-muted-light dark:text-text-muted-dark pt-2">{{ _('Amount before tax, after Save') }}</div>
             <div class="text-2xl font-semibold tabular-nums" data-summary-amount>{{ "%.2f"|format(d.total) }} {{ currency }}</div>

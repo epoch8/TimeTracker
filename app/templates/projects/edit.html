@@ -29,13 +29,13 @@
                     <div>
                         <label for="client_id" class="form-label">{{ _('Client') }} *</label>
                         {% if only_one_client and single_client %}
-                        <input type="hidden" name="client_id" id="client_id" value="{{ single_client.id }}" data-default-rate="{{ single_client.default_hourly_rate or '' }}" data-billable="{{ 'true' if single_client.billable else 'false' }}">
+                        <input type="hidden" name="client_id" id="client_id" value="{{ single_client.id }}" data-default-rate="{{ single_client.default_hourly_rate or '' }}" data-currency="{{ single_client.currency_code or '' }}" data-billable="{{ 'true' if single_client.billable else 'false' }}">
                         <input type="text" class="form-input bg-gray-100 dark:bg-gray-700 cursor-not-allowed opacity-75" value="{{ single_client.name }}" disabled readonly aria-label="{{ _('Client (auto-selected)') }}">
                         {% else %}
                         <select id="client_id" name="client_id" required class="form-input">
                             <option value="">{{ _('Select a client...') }}</option>
                             {% for client in clients %}
-                            <option value="{{ client.id }}" {% if request.form.get('client_id', project.client_id)|string == client.id|string %}selected{% endif %} data-default-rate="{{ client.default_hourly_rate or '' }}" data-billable="{{ 'true' if client.billable else 'false' }}">{{ client.name }}</option>
+                            <option value="{{ client.id }}" {% if request.form.get('client_id', project.client_id)|string == client.id|string %}selected{% endif %} data-default-rate="{{ client.default_hourly_rate or '' }}" data-currency="{{ client.currency_code or '' }}" data-billable="{{ 'true' if client.billable else 'false' }}">{{ client.name }}</option>
                             {% endfor %}
                         </select>
                         {% endif %}
@@ -69,6 +69,11 @@
                         <p class="text-xs text-text-muted-light dark:text-text-muted-dark mt-1">{{ _('Leave empty for non-billable projects') }}</p>
                     </div>
                 </div>
+
+                {% with selected = request.form.get('currency_code', project.currency_code or ''), empty_label = _('Same as the client'),
+                        currency_help = _('Rates and the budget are in this currency. Invoices in another currency are converted, also recurring ones sent automatically. It cannot be changed once there are hours or documents.') %}
+                {% include 'components/_currency_field.html' %}
+                {% endwith %}
 
                 <div>
                     <label for="billing_ref" class="form-label">{{ _('Billing Reference') }}</label>
@@ -180,18 +185,7 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     }
 
-    function applyClientDefaultRate() {
-        let defaultRate = null;
-        if (clientSelect.tagName === 'INPUT' && clientSelect.type === 'hidden') {
-            defaultRate = clientSelect.getAttribute('data-default-rate');
-        } else if (clientSelect.options && clientSelect.selectedIndex >= 0) {
-            const selectedOption = clientSelect.options[clientSelect.selectedIndex];
-            defaultRate = selectedOption ? selectedOption.getAttribute('data-default-rate') : null;
-        }
-        if (defaultRate && !hourlyRateInput.value) {
-            hourlyRateInput.value = defaultRate;
-        }
-    }
+    {% include 'projects/_client_default_rate.html' %}
     clientSelect.addEventListener('change', function() {
         applyClientDefaultRate();
         syncProjectBillableFromClient();

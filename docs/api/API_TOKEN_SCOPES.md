@@ -280,6 +280,7 @@ curl -X POST https://your-domain.com/api/v1/clients \
 - `GET /api/v1/invoices/{id}/xrechnung` — XRechnung XML
 - `GET /api/v1/invoices/{id}/fatturapa` — FatturaPA XML
 - `GET /api/v1/credit-notes` / `{id}` / `{id}/pdf` / `{id}/ubl` — Credit notes and downloads
+- `GET /api/v1/exchange-rates` — List exchange rates (creating and correcting them needs `admin:all`)
 
 **Use Cases**:
 - Billing dashboards and exports

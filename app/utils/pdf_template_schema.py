@@ -7,7 +7,7 @@ without requiring HTML/CSS parsing.
 """
 
 from enum import Enum
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, Iterable, List, Optional, Union
 
 
 class PageSize(str, Enum):
@@ -353,6 +353,19 @@ def get_default_template(page_size: str = "A4") -> Dict[str, Any]:
             "normal": {"font": "Helvetica", "size": 10, "color": "#000000"},
         },
     }
+
+
+def add_rate_lines(template: Dict[str, Any], lines: Iterable[Any]) -> None:
+    """Print the exchange rates of an invoice under its total, on a layout that was saved without them too."""
+    elements = template.get("elements", [])
+    total = next((e for e in elements if "invoice.total_amount" in str(e.get("text", ""))), None)
+    if total is None:
+        return
+    right = float(total.get("x", 0)) + float(total.get("width", 0) or 90)
+    for number, line in enumerate(lines, start=1):
+        style = {"font": "Helvetica", "size": 8, "color": "#666666", "align": "right"}
+        place = {"x": max(right - 300, 0), "y": float(total.get("y", 0)) + 6 + 12 * number, "width": min(right, 300)}
+        elements.append({"type": "text", "text": str(line), "style": style, **place})
 
 
 def get_page_dimensions_mm(page_size: str) -> Dict[str, float]:

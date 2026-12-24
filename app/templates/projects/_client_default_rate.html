@@ -1,0 +1,21 @@
+{# Part of the script of both project forms: needs clientSelect and hourlyRateInput #}
+    // Fills in the client's default rate, unless the project is in another currency than the rate
+    const currencySelect = document.getElementById('currency_code');
+    let filledCurrency = null;  // currency of the rate filled in here; null when a person typed it or it was saved
+
+    function applyClientDefaultRate() {
+        const client = clientSelect.options ? clientSelect.options[clientSelect.selectedIndex] : clientSelect;
+        const rateCurrency = (client && client.getAttribute('data-currency')) || '';
+        const currency = currencySelect.value || rateCurrency;
+        if (filledCurrency !== null && filledCurrency !== currency) {
+            hourlyRateInput.value = '';
+            filledCurrency = null;
+        }
+        const defaultRate = client && client.getAttribute('data-default-rate');
+        if (defaultRate && !hourlyRateInput.value && currency === rateCurrency) {
+            hourlyRateInput.value = defaultRate;
+            filledCurrency = currency;
+        }
+    }
+    hourlyRateInput.addEventListener('input', function() { filledCurrency = null; });
+    currencySelect.addEventListener('change', applyClientDefaultRate);

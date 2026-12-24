@@ -306,9 +306,26 @@ While the dashboard is primarily a web view, the underlying data structure is:
             "date": "2024-01-15",
             "hours": 8.5
         }
-    ]
+    ],
+    "cost_data": {
+        "total_costs": 1200.0,
+        "billable_costs": 900.0,
+        "amounts_not_counted": {
+            "EUR": 150.0
+        },
+        "by_category": [
+            {
+                "category": "Travel",
+                "category_id": 1,
+                "total_amount": 1200.0,
+                "count": 3
+            }
+        ]
+    }
 }
 ```
+
+`amounts_not_counted` has the costs and hours in other currencies than the project's, which the totals leave out. It is empty when neither the project nor its client has a currency.
 
 ## Best Practices
 

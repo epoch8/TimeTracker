@@ -10,9 +10,11 @@ from flask import g
 from app import db
 from app.models import (
     BillingEntity,
+    ClientEntity,
     Invoice,
     InvoiceItem,
     InvoiceTimeLink,
+    PaymentAccount,
     Project,
     RateOverride,
     Settings,
@@ -1019,3 +1021,71 @@ def test_step_one_says_a_fixed_text_when_the_hours_cannot_be_added(client, user,
     page = resp.get_data(as_text=True)
     assert "Could not add the time entries: This change could not be made to the draft." in page
     assert "internal detail" not in page
+
+
+@pytest.mark.parametrize("of_draft", [False, True], ids=["new", "draft"])
+@pytest.mark.parametrize(
+    "wrong, status, error",
+    [
+        ({"fx_rate_USD": "abc"}, 409, "Enter a number greater than 0"),
+        ({"project_ids": []}, 400, "Select at least one project"),
+        ({"period_start": "2026-12-12", "period_end": "2026-12-07"}, 400, "The period starts after it ends"),
+        (
+            {"period_start": "", "shown_start": "9999-12-01", "shown_end": "9999-12-31"},
+            400,
+            "Enter both dates of the period",
+        ),
+        ({"due_date": "2020-01-01"}, 400, "The due date is before the issue date"),
+    ],
+    ids=["rate", "project", "period", "far period", "due date"],
+)
+def test_an_error_leaves_everything_that_was_chosen(client, user, setup, of_draft, wrong, status, error):
+    """After an error the page must not go back to other legal entities, another bank account or another period."""
+    setup["client"].currency_code = "USD"
+    seller = BillingEntity(short_name="Example", legal_name="EXAMPLE GMBH")
+    buyer = ClientEntity(client_id=setup["client"].id, legal_name="Example Trading Ltd")
+    db.session.add_all([seller, buyer])
+    db.session.flush()
+    account = PaymentAccount(billing_entity_id=seller.id, currency="GEL", iban="GE00EX0000000000000001")
+    db.session.add(account)
+    db.session.commit()
+    _login(client, user)
+    url = f"/invoices/{_draft(client, setup, currency_code='USD').id}/step-1" if of_draft else "/invoices/new"
+    before, traffic = Invoice.query.count(), setup["traffic"].id
+    form = _form(
+        setup,
+        billing_entity_id=seller.id,
+        payment_account_id=account.id,
+        client_entity_id=buyer.id,
+        currency_code="GEL",
+        period="custom",
+        period_start=_day(2).date().isoformat(),
+        period_end=_day(27).date().isoformat(),
+        shown_start=_day(2).date().isoformat(),
+        shown_end=_day(27).date().isoformat(),
+        project_ids=[traffic],
+        issue_date=_day(20).date().isoformat(),
+        due_date=_day(25).date().isoformat(),
+        fx_rate_USD="2.6",
+        fx_pair_USD="USD/GEL",
+    )
+
+    resp = client.post(url, data={**form, **wrong})
+
+    html = resp.get_data(as_text=True)
+    assert (resp.status_code, Invoice.query.count()) == (status, before) and error in html
+    shown = {**form, **wrong}
+    kept = [
+        f'<option value="{seller.id}" selected>',
+        f'data-current="{account.id}"',
+        f'data-posted="{buyer.id}"',
+        '<option value="GEL" selected>',
+        'name="period" value="custom" class="js-period" checked',
+        *(f'id="{name}" value="{shown[name]}"' for name in ("period_start", "period_end", "issue_date", "due_date")),
+        # The page's script finds the client's legal entities through this project
+        f'id="project_id" value="{traffic if shown["project_ids"] else setup["analytics"].id}"',
+    ]
+    if shown["project_ids"]:
+        kept += [f'name="project_ids" value="{traffic}" checked', f'id="fx_rate_USD" value="{shown["fx_rate_USD"]}"']
+    assert [text for text in kept if text not in html] == []
+    assert f'name="project_ids" value="{setup["analytics"].id}" checked' not in html

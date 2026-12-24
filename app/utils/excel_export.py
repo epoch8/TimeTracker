@@ -3,13 +3,15 @@
 import io
 import logging
 from datetime import datetime
+from decimal import Decimal
 
 from flask_babel import gettext as _
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from app.utils.invoice_currency import single_currency_totals, sum_by_currency
+from app.utils.hour_rates import round_money
+from app.utils.invoice_currency import sum_by_currency, sum_in_currency
 from app.utils.timezone import convert_app_datetime_to_user
 
 logger = logging.getLogger(__name__)
@@ -224,7 +226,7 @@ def create_time_entries_excel(entries, filename_prefix="timetracker_export", col
     return output, filename
 
 
-def create_project_report_excel(projects_data, start_date, end_date, total_amount=None):
+def create_project_report_excel(projects_data, start_date, end_date, total_amount=None, days=(), currency=None):
     """Create Excel file for project report
 
     Args:
@@ -232,6 +234,8 @@ def create_project_report_excel(projects_data, start_date, end_date, total_amoun
         start_date: Report start date
         end_date: Report end date
         total_amount: Total billable amount, rounded once; without it the rounded amounts of the rows are added up
+        days: Billable amounts by currency and day (``HoursOfDay``), for the totals of several currencies
+        currency: The currency chosen for the total of all currencies
 
     Returns:
         tuple: (BytesIO object with Excel file, filename)
@@ -265,6 +269,10 @@ def create_project_report_excel(projects_data, start_date, end_date, total_amoun
         "Total Costs",
         "Total Value",
     ]
+    billable = {"Total Billable Amount:": lambda hours: hours.amount}
+    total = sum_in_currency(days, billable, lambda hours: hours.day, currency)
+    if total.converted:
+        headers.append("Currency")
 
     for col_num, header in enumerate(headers, 1):
         cell = ws.cell(row=3, column=col_num, value=header)
@@ -284,6 +292,10 @@ def create_project_report_excel(projects_data, start_date, end_date, total_amoun
             project.get("total_costs", 0),
             project.get("total_value", 0),
         ]
+        if total.converted:
+            sums = {code: row["billable_amount"] for code, row in project.get("by_currency", {}).items()}
+            several = [f"{code} {amount:.2f}" for code, amount in sums.items()]
+            data.append(", ".join(several if len(sums) > 1 else sums))
 
         for col_num, value in enumerate(data, 1):
             cell = ws.cell(row=row_num, column=col_num, value=value)
@@ -320,7 +332,9 @@ def create_project_report_excel(projects_data, start_date, end_date, total_amoun
     total_billable_hours = sum(p.get("billable_hours", 0) for p in projects_data)
     amounts = [p.get("billable_amount", 0) for p in projects_data]
     shown = [amount for amount in amounts if amount is not None]
-    if total_amount is None and (shown or not amounts):
+    if len(sum_by_currency(days, billable)) > 1:
+        total_amount = None
+    elif total_amount is None and (shown or not amounts):
         total_amount = sum(shown)
     total_costs = sum(p.get("total_costs", 0) for p in projects_data)
     total_value = sum(p.get("total_value") or 0 for p in projects_data)
@@ -330,12 +344,15 @@ def create_project_report_excel(projects_data, start_date, end_date, total_amoun
     ws.cell(row=last_row + 1, column=6, value=total_amount).number_format = "#,##0.00"
     ws.cell(row=last_row + 1, column=7, value=total_costs).number_format = "#,##0.00"
     ws.cell(row=last_row + 1, column=8, value=total_value).number_format = "#,##0.00"
-    if None in amounts:
+    # An amount is also absent when the project has hours in several currencies: those are in the last column
+    if any(p.get("billable_amount", 0) is None and not p.get("by_currency") for p in projects_data):
         ws.cell(
             row=last_row + 2,
             column=1,
             value=_("Some amounts are not shown: you do not have access to the rates of those projects."),
         )
+    if total.converted:
+        _write_currency_totals(ws, last_row + 4, days, billable, total)
 
     # Save to BytesIO
     output = io.BytesIO()
@@ -423,31 +440,50 @@ def create_invoice_excel(invoice, items):
     return output, filename
 
 
-def _write_amounts_by_currency(ws, row_num, by_currency, labels):
-    """Write one summary row per label, or per label and currency with the code when there are several.
+def _missing_rates_text(missing):
+    """Name the first of the missing exchange rates, and how many more there are, as on the pages."""
+    text = ", ".join(f"{code} {day.isoformat()}" for code, day in missing[:10])
+    if len(missing) > 10:
+        text += " " + _("and %(count)s more", count=len(missing) - 10)
+    return _("No exchange rate: %(rates)s", rates=text)
 
-    Returns the next free row.
+
+def _write_currency_totals(ws, row, items, amounts, total=None):
+    """Write the totals ``{label: function(item) -> amount}``, with several currencies a row and a code for each.
+
+    ``total``, the one of ``sum_in_currency``, adds a row with all of them in one currency. If rates are missing, the
+    row names them when a person chose the currency, and is left out otherwise. Returns the next free row.
     """
-    single_totals = single_currency_totals(by_currency, labels)
-    for label in labels:
-        if len(by_currency) > 1:
-            # One row per currency, with its code: the amounts are never added together
-            rows = [(row[label], code) for code, row in by_currency.items()]
-        else:
-            rows = [(single_totals[label], None)]
-        for amount, code in rows:
-            ws.cell(row=row_num, column=1, value=label)
-            ws.cell(row=row_num, column=2, value=float(amount)).number_format = "#,##0.00"
-            ws.cell(row=row_num, column=3, value=code)
-            row_num += 1
-    return row_num
+    by_currency = sum_by_currency(items, amounts)
+    converted = total is not None and total.converted and bool(total.amounts is not None or total.chosen)
+    for label in amounts:
+        for code, totals in (by_currency or {None: {label: Decimal("0")}}).items():
+            ws.cell(row=row, column=1, value=label)
+            ws.cell(row=row, column=2, value=float(round_money(totals[label]))).number_format = "#,##0.00"
+            if len(by_currency) > 1 or converted:
+                ws.cell(row=row, column=3, value=code)
+            row += 1
+        if converted:
+            name = f"{label.rstrip(':')} in {total.currency}:"
+            ws.cell(row=row, column=1, value=name)
+            ws.column_dimensions["A"].width = max(ws.column_dimensions["A"].width, len(name) + 2)
+            if total.amounts is None:
+                ws.cell(row=row, column=2, value=_missing_rates_text(total.missing))
+            else:
+                ws.cell(row=row, column=2, value=float(total.amounts[label])).number_format = "#,##0.00"
+                ws.cell(row=row, column=3, value=total.currency)
+            for cell in ws[row]:
+                cell.font = Font(bold=True)
+            row += 1
+    return row
 
 
-def create_invoices_list_excel(invoices):
+def create_invoices_list_excel(invoices, currency=None):
     """Create Excel file for invoice list
 
     Args:
         invoices: List of Invoice objects
+        currency: The currency chosen for the total of all currencies
 
     Returns:
         tuple: (BytesIO object with Excel file, filename)
@@ -546,14 +582,19 @@ def create_invoices_list_excel(invoices):
     ws.cell(row=last_row + 1, column=1, value="Summary")
     ws.cell(row=last_row + 1, column=1).font = Font(bold=True)
 
+    # Cancelled invoices are listed but not added up, as on the invoice list
+    counted = [inv for inv in invoices if inv.status != "cancelled"]
+    # Once: each reads the credit notes of the invoice
+    owed = {inv.id: 0 if inv.is_settled else inv.outstanding_amount for inv in counted}
     amounts = {
         "Total Invoiced:": lambda inv: inv.total_amount,
         "Total Paid:": lambda inv: inv.amount_paid,
-        "Total Outstanding:": lambda inv: inv.outstanding_amount,
+        "Total Outstanding:": lambda inv: owed[inv.id],
     }
-    row_num = _write_amounts_by_currency(ws, last_row + 2, sum_by_currency(invoices, amounts), amounts)
-    ws.cell(row=row_num, column=1, value="Total Invoices:")
-    ws.cell(row=row_num, column=2, value=len(invoices))
+    total = sum_in_currency(counted, amounts, lambda inv: inv.issue_date, currency)
+    next_row = _write_currency_totals(ws, last_row + 2, counted, amounts, total)
+    ws.cell(row=next_row, column=1, value="Total Invoices:")
+    ws.cell(row=next_row, column=2, value=len(invoices))
 
     # Save to BytesIO
     output = io.BytesIO()
@@ -567,11 +608,12 @@ def create_invoices_list_excel(invoices):
     return output, filename
 
 
-def create_payments_list_excel(payments):
+def create_payments_list_excel(payments, currency=None):
     """Create Excel file for payment list
 
     Args:
         payments: List of Payment objects
+        currency: The currency chosen for the total of all currencies
 
     Returns:
         tuple: (BytesIO object with Excel file, filename)
@@ -622,7 +664,7 @@ def create_payments_list_excel(payments):
             payment.invoice.invoice_number if payment.invoice else "N/A",
             payment.invoice.client_name if payment.invoice else "N/A",
             float(payment.amount or 0),
-            payment.currency or "EUR",
+            payment.currency_code,
             float(payment.gateway_fee or 0),
             float(payment.net_amount or payment.amount or 0),
             payment.payment_date.strftime("%Y-%m-%d") if payment.payment_date else "",
@@ -665,19 +707,19 @@ def create_payments_list_excel(payments):
     ws.cell(row=last_row + 1, column=1, value="Summary")
     ws.cell(row=last_row + 1, column=1).font = Font(bold=True)
 
+    completed_count = sum(1 for p in payments if p.status == "completed")
+
     amounts = {
         "Total Amount:": lambda p: p.amount,
         "Total Gateway Fees:": lambda p: p.gateway_fee,
         "Total Net Amount:": lambda p: p.net_amount or p.amount,
     }
-    by_currency = sum_by_currency(payments, amounts, currency_of=lambda p: p.currency)
-    completed_count = sum(1 for p in payments if p.status == "completed")
-
-    row_num = _write_amounts_by_currency(ws, last_row + 2, by_currency, amounts)
-    ws.cell(row=row_num, column=1, value="Total Payments:")
-    ws.cell(row=row_num, column=2, value=len(payments))
-    ws.cell(row=row_num + 1, column=1, value="Completed Payments:")
-    ws.cell(row=row_num + 1, column=2, value=completed_count)
+    total = sum_in_currency(payments, amounts, lambda p: p.payment_date, currency)
+    next_row = _write_currency_totals(ws, last_row + 2, payments, amounts, total)
+    ws.cell(row=next_row, column=1, value="Total Payments:")
+    ws.cell(row=next_row, column=2, value=len(payments))
+    ws.cell(row=next_row + 1, column=1, value="Completed Payments:")
+    ws.cell(row=next_row + 1, column=2, value=completed_count)
 
     # Save to BytesIO
     output = io.BytesIO()

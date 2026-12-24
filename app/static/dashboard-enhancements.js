@@ -680,13 +680,27 @@
             const estWrap = document.getElementById('valueDashboardEstimated');
             const estAmt = document.getElementById('valueDashboardEstimatedAmount');
             const estCur = document.getElementById('valueDashboardCurrency');
-            if (data.estimated_value_tracked != null && data.estimated_value_tracked > 0) {
+            const estRows = Object.entries(data.by_currency || {});
+            if (estRows.length > 1) {
+                if (estWrap) estWrap.classList.remove('hidden');
+                if (estCur) estCur.textContent = estRows.map(([code]) => code).join(', ');
+                if (estAmt) {
+                    estAmt.textContent = estRows
+                        .map(([code, row]) => `${code} ${row.estimated_value_tracked.toFixed(2)}`)
+                        .join('\n');
+                }
+            } else if (data.estimated_value_tracked > 0 || data.amounts_hidden) {
                 if (estWrap) estWrap.classList.remove('hidden');
                 if (estCur) estCur.textContent = data.estimated_value_currency || 'EUR';
-                if (estAmt) estAmt.textContent = Number(data.estimated_value_tracked).toFixed(2);
+                if (estAmt) {
+                    estAmt.textContent =
+                        data.estimated_value_tracked > 0 ? data.estimated_value_tracked.toFixed(2) : '-';
+                }
             } else if (estWrap) {
                 estWrap.classList.add('hidden');
             }
+            const estNote = document.getElementById('valueDashboardHiddenNote');
+            if (estNote) estNote.classList.toggle('hidden', !data.amounts_hidden);
 
             const sup = document.getElementById('valueDashboardSupport');
             if (sup) {

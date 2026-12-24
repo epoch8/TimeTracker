@@ -1,7 +1,10 @@
+from datetime import date
 from decimal import Decimal
+from typing import Any, List
 
 from app import db
 from app.constants import SETTLED_PAYMENT_STATUSES
+from app.utils.invoice_currency import PrintedRate, billed_expenses, line_amount
 from app.utils.invoice_numbering import allocate_next_invoice_number, default_issue_date
 from app.utils.timezone import utc_now_naive
 
@@ -41,6 +44,9 @@ class Invoice(db.Model):
     tax_amount = db.Column(db.Numeric(10, 2), nullable=False, default=0)
     total_amount = db.Column(db.Numeric(10, 2), nullable=False, default=0)
     currency_code = db.Column(db.String(3), nullable=False, default="EUR")
+    # Exchange rates into the invoice's currency: {code: {"rate", "text", "on", "set"}}, see
+    # app/services/invoice_fx_service.py. Empty: nothing is converted; {}: converted, no rate needed so far
+    fx_rates = db.Column(db.JSON(none_as_null=True), nullable=True)
     template_id = db.Column(db.Integer, db.ForeignKey("invoice_templates.id"), nullable=True, index=True)
     # Template the PDF prints with, fixed when the invoice leaves draft (app/utils/invoice_templates.py).
     # Empty: chosen at print time (legal entity, then Settings).
@@ -390,6 +396,18 @@ class Invoice(db.Model):
         for consumption in consumptions:
             db.session.delete(consumption)
 
+    def billed_expenses(self) -> List[Any]:
+        """The invoice's expenses with their amounts in its currency; the expenses themselves keep their own."""
+        return billed_expenses(self)
+
+    @property
+    def rate_lines(self) -> List[PrintedRate]:
+        """The exchange rates of what it bills now, as it prints them under the total."""
+        from app.services.invoice_fx_service import used_rates
+
+        rates = sorted(used_rates(self).items())
+        return [PrintedRate(rate["text"], rate["on"] and date.fromisoformat(rate["on"])) for _code, rate in rates]
+
     def calculate_totals(self):
         """Calculate invoice totals from items, extra goods, and expenses.
 
@@ -412,7 +430,9 @@ class Invoice(db.Model):
 
         try:
             for item in self.items:
-                lnet = item.line_net
+                lnet = line_amount(item, self.fx_rates)
+                if self.fx_rates is not None and item.total_amount != lnet:
+                    item.total_amount = lnet
                 items_net += lnet
                 rate = item.effective_tax_rate(self)
                 cat = (item.vat_category or inv_vat_cat).upper()
@@ -425,13 +445,10 @@ class Invoice(db.Model):
 
         # --- Goods & expenses use invoice-level tax ---
         goods_total = Decimal("0")
-        expenses_total = Decimal("0")
+        # Not guarded: an expense that cannot be converted must not turn into 0
+        expenses_total = sum(expense.total_amount for expense in self.billed_expenses())
         try:
             goods_total = sum(good.total_amount for good in self.extra_goods)
-        except Exception:
-            pass
-        try:
-            expenses_total = sum(expense.total_amount for expense in self.expenses)
         except Exception:
             pass
 
@@ -481,7 +498,7 @@ class Invoice(db.Model):
 
         try:
             for item in self.items:
-                lnet = item.line_net
+                lnet = line_amount(item, self.fx_rates)
                 rate = item.effective_tax_rate(self)
                 cat = (item.vat_category or inv_vat_cat).upper()
                 key = (cat, rate)
@@ -493,10 +510,7 @@ class Invoice(db.Model):
             goods_total = sum(good.total_amount for good in self.extra_goods)
         except Exception:
             goods_total = Decimal("0")
-        try:
-            expenses_total = sum(expense.total_amount for expense in self.expenses)
-        except Exception:
-            expenses_total = Decimal("0")
+        expenses_total = sum(expense.total_amount for expense in self.billed_expenses())
 
         inv_other = goods_total + expenses_total
         if inv_other:
@@ -593,6 +607,7 @@ class Invoice(db.Model):
             "tax_amount": float(self.tax_amount),
             "total_amount": float(self.total_amount),
             "currency_code": self.currency_code,
+            "fx_rates": self.fx_rates,
             "discount_percent": float(self.discount_percent) if self.discount_percent else 0,
             "discount_amount": float(self.discount_amount) if self.discount_amount else 0,
             "vat_category": getattr(self, "vat_category", None),

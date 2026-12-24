@@ -23,6 +23,7 @@ from app.models import ApiToken, BudgetAlert, Invoice, Permission, RateOverride,
 from app.services import InvoiceService, ReportingService
 from app.services.llm_service import LLMService
 from app.services.project_health_service import ProjectHealthService
+from app.services.stats_service import compute_value_dashboard_for_tests
 from app.utils.budget_forecasting import (
     analyze_cost_trends,
     analyze_resource_allocation,
@@ -38,7 +39,8 @@ PERIOD = {"start_date": "2026-06-01", "end_date": "2026-06-30"}
 START, END = datetime(2026, 6, 1), datetime(2026, 6, 30, 23, 59, 59)
 MONDAY = date(2026, 6, 8)
 TUESDAY = MONDAY + timedelta(days=1)
-PROJECT_EXCEL = "/reports/project/export/excel"
+PROJECT_EXCEL, UNPAID_EXCEL = "/reports/project/export/excel", "/reports/unpaid-hours/export/excel"
+REVENUE, COMPARISON = "/api/analytics/revenue-metrics", "/api/analytics/revenue-vs-payments"
 
 
 @pytest.fixture(autouse=True)
@@ -90,9 +92,14 @@ def _page(client, url, **query):
     return _get(client, url, **query).get_data(as_text=True)
 
 
+def _unpaid(client):
+    return _get(client, "/reports/unpaid-hours", format="json", **PERIOD).get_json()
+
+
 def _sheet(client, url):
     book = load_workbook(io.BytesIO(_get(client, url, **PERIOD).data))
-    return [row for row in book.active.iter_rows(min_row=4, values_only=True) if row[0]]
+    sheet = book["Summary"] if url == UNPAID_EXCEL else book.active
+    return [row for row in sheet.iter_rows(min_row=4, values_only=True) if row[0]]
 
 
 def _project_report(user, can_view_all=True):
@@ -118,6 +125,8 @@ def _count_queries(call, *texts):
 def _every_amount(client, admin, site):
     """The value of the project's hours on every page that shows one."""
     report = _project_report(admin)
+    unpaid = _unpaid(client)
+    unbilled = InvoiceService().get_unbilled_report()
     team_costs = analyze_resource_allocation(site.id, 30)
     health = ProjectHealthService.get_health(site)
     return {
@@ -125,6 +134,11 @@ def _every_amount(client, admin, site):
         "project report, total": report["summary"]["total_billable_amount"],
         "project report, value": report["summary"]["total_project_value"],
         "project report, Excel": _sheet(client, PROJECT_EXCEL)[0][5],
+        "unpaid hours": unpaid["client_data"][0]["estimated_amount"],
+        "unpaid hours, total": unpaid["summary"]["total_estimated_amount"],
+        "unpaid hours, Excel": _sheet(client, UNPAID_EXCEL)[0][3],
+        "unbilled": unbilled["projects"][0]["amount"],
+        "unbilled, total": unbilled["total_amount"],
         "budget used": site.budget_consumed_amount,
         "project's cost of hours": site.estimated_cost,
         "client's cost of hours": site.client_obj.estimated_total_cost,
@@ -154,7 +168,12 @@ def test_amount_is_the_same_everywhere(
     assert amounts == dict.fromkeys(amounts, total)
     costs = {row["user_id"]: row["cost"] for row in analyze_resource_allocation(site.id, 30)["users"]}
     assert costs == {ivan.id: 1000.0, anna.id: total - 1000}
-    assert _sheet(admin_authenticated_client, PROJECT_EXCEL)[0][4] == average
+    shown_rates = {
+        _unpaid(admin_authenticated_client)["client_data"][0]["projects"][0]["rate"],
+        InvoiceService().get_unbilled_report()["projects"][0]["hourly_rate"],
+        _sheet(admin_authenticated_client, PROJECT_EXCEL)[0][4],
+    }
+    assert shown_rates == {average}
     assert (alert, total) in [(row["type"], row["consumed_amount"]) for row in check_budget_alerts(site.id)]
 
 
@@ -175,28 +194,37 @@ def test_reports_equal_the_invoice_to_the_cent(admin_authenticated_client, admin
     assert amounts == dict.fromkeys(amounts, pytest.approx(subtotal, abs=0.001))
 
 
-def test_total_is_rounded_once_everywhere(admin_authenticated_client, admin_user):
+@pytest.mark.parametrize("clients", [1, 3])
+def test_total_is_rounded_once_everywhere(admin_authenticated_client, admin_user, clients):
     """Three projects with 0.10 h at 33.35 are 3.335 each, shown as 3.34; together 10.005, so 10.01 and not 10.02."""
     http, ivan = admin_authenticated_client, UserFactory(username="ivan")
-    owner = ClientFactory(name="Acme")
-    for _number in range(3):
-        project = ProjectFactory(client_id=owner.id, hourly_rate=Decimal("33.35"), budget_amount=Decimal("100"))
+    owners = [ClientFactory(name=f"Client {number}") for number in range(clients)]
+    for number in range(3):
+        project = ProjectFactory(
+            client_id=owners[number % clients].id, hourly_rate=Decimal("33.35"), budget_amount=Decimal("100")
+        )
         _log(ivan, project, MONDAY, seconds=360)
     db.session.commit()
 
-    report = _project_report(admin_user)
+    report, unpaid, unbilled = _project_report(admin_user), _unpaid(http), InvoiceService().get_unbilled_report()
     budgets = _get(http, "/api/budget/summary").get_json()
-    projects = _sheet(http, PROJECT_EXCEL)
+    projects, hours = _sheet(http, PROJECT_EXCEL), _sheet(http, UNPAID_EXCEL)
+    assert [row["estimated_amount"] for row in unpaid["client_data"]] == ([10.01] if clients == 1 else [3.34] * 3)
     for rows in (
         [row["billable_amount"] for row in report["projects_data"]],
+        [row["amount"] for row in unbilled["projects"]],
         [row["consumed_amount"] for row in budgets["projects"]],
         [row[5] for row in projects[:3]],
+        [row[3] for row in hours[:3]],
     ):
         assert rows == [3.34] * 3
     totals = {
         "project report": report["summary"]["total_billable_amount"],
         "project report, value": report["summary"]["total_project_value"],
         "project report, Excel": projects[-1][5],
+        "unpaid hours": unpaid["summary"]["total_estimated_amount"],
+        "unpaid hours, Excel": hours[-1][3],
+        "unbilled": unbilled["total_amount"],
         "budgets": budgets["total_consumed"],
     }
     assert totals == dict.fromkeys(totals, 10.01)
@@ -213,6 +241,24 @@ def test_non_billable_project_has_no_amount(admin_user, team):
     assert site.estimated_cost == site.client_obj.estimated_total_cost == 0.0
 
 
+def test_each_client_rate_stays_with_its_own_projects(admin_authenticated_client):
+    """Projects without a rate take their client's: 50 and 70, on the page and in Excel."""
+    ivan = UserFactory(username="ivan")
+    projects = [
+        ProjectFactory(client_id=ClientFactory(name=name, default_hourly_rate=Decimal(rate)).id, hourly_rate=None)
+        for name, rate in (("Alfa", "50"), ("Beta", "70"))
+    ]
+    for day in range(3):  # entries of both clients alternate
+        for project in projects:
+            _log(ivan, project, MONDAY + timedelta(days=day), 1)
+    db.session.commit()
+    rows = _sheet(admin_authenticated_client, UNPAID_EXCEL)
+    assert [(row[0], row[3]) for row in rows[:2]] == [("Alfa", 150), ("Beta", 210)]
+    page = {row["client_name"]: row for row in _unpaid(admin_authenticated_client)["client_data"]}
+    assert (page["Alfa"]["estimated_amount"], page["Alfa"]["projects"][0]["rate"]) == (150.0, 50.0)
+    assert (page["Beta"]["estimated_amount"], page["Beta"]["projects"][0]["rate"]) == (210.0, 70.0)
+
+
 def test_project_data_and_list_add_up_the_hours_once(admin_authenticated_client, team):
     """The amount appears in several fields and twice on the list page; its query runs once."""
     http = admin_authenticated_client
@@ -226,13 +272,16 @@ def test_project_data_and_list_add_up_the_hours_once(admin_authenticated_client,
     assert _count_queries(lambda: _get(http, f"/projects/{site.id}"), hours) == 1
 
 
-@pytest.mark.parametrize("url", ["/reports/project", PROJECT_EXCEL])
+@pytest.mark.parametrize("url", ["/reports/project", PROJECT_EXCEL, UNPAID_EXCEL, REVENUE, COMPARISON, "unbilled"])
 def test_queries_do_not_grow_with_the_number_of_entries(admin_authenticated_client, team, url):
     ivan, anna, site = team
     _rate(site, anna, "60")
 
     def read():
-        _get(admin_authenticated_client, url, **PERIOD)
+        if url == "unbilled":
+            InvoiceService().get_unbilled_report()
+        else:
+            _get(admin_authenticated_client, url, **PERIOD)
 
     tables = ("rate_overrides", "FROM projects", "FROM clients")
     read()  # the first request after the login reads more
@@ -255,6 +304,7 @@ BUDGET_ADDRESSES = [
 ]
 BUDGET_PAGE = "/budget/project/{}"
 NOTE = "Some amounts are not shown"
+HIDDEN_NOTE = 'id="amountsHiddenNote" class="hidden '  # the script of the page shows it when a filter needs it
 CAN_OPEN, CANNOT_OPEN = ("owner", "partner"), ("worker", "accountant", "outsider")
 
 
@@ -370,17 +420,36 @@ def test_reports_show_the_hours_without_rates_and_amounts(authenticated_client, 
     assert data["summary"]["total_billable_amount"] == data["summary"]["total_project_value"] == 20.0
     assert NOTE in _page(http, "/reports/project", **PERIOD)
 
+    unpaid = _unpaid(http)
+    row = unpaid["client_data"][0]
+    assert {p["project_name"]: (p["hours"], p["rate"]) for p in row["projects"]} == {
+        "Site": (hours, None),
+        "Depot": (2.0, 10.0),
+    }
+    assert row["estimated_amount"] == unpaid["summary"]["total_estimated_amount"] == 20.0
+    page = _page(http, "/reports/unpaid-hours", **PERIOD)
+    assert NOTE in page and HIDDEN_NOTE not in page
+    assert "@ 10.00/h" in page and "@ 100.00/h" not in page
+
     rows = {row[0]: row for row in _sheet(http, PROJECT_EXCEL)}
     assert rows["Site"][2:6] == (hours, hours, None, None) and rows["Site"][7] is None
     assert (rows["Depot"][4:6], rows["TOTALS"][5]) == ((10, 20), 20)
+    book = load_workbook(io.BytesIO(_get(http, UNPAID_EXCEL, **PERIOD).data))
+    rows = {row[1] or row[0]: row for row in book["Summary"].iter_rows(min_row=4, values_only=True) if row[0]}
+    assert (rows["Site"][2:4], rows["Depot"][2:4], rows["TOTAL"][3]) == ((hours, None), (2, 20), 20)
+    assert (book["Acme-Site"]["B4"].value, book["Acme-Site"]["B5"].value) == (hours, None)
 
 
 def test_total_is_empty_when_all_of_it_is_hidden(authenticated_client, site):
-    """Not 0.00, which would read as work worth nothing."""
-    assert ">0.00<" not in _page(authenticated_client, "/reports/project", **PERIOD)
-    rows = {row[0]: row for row in _sheet(authenticated_client, PROJECT_EXCEL)}
-    assert (rows["TOTALS"][2], rows["TOTALS"][5]) == (1, None)
-    assert [text for text in rows if text.startswith(NOTE)]
+    """Not 0.00, which would read as unpaid work worth nothing."""
+    unpaid = _unpaid(authenticated_client)
+    assert unpaid["client_data"][0]["estimated_amount"] is unpaid["summary"]["total_estimated_amount"] is None
+    for url in ("/reports/unpaid-hours", "/reports/project"):
+        assert ">0.00<" not in _page(authenticated_client, url, **PERIOD)
+    for url, total, column in ((PROJECT_EXCEL, "TOTALS", 5), (UNPAID_EXCEL, "TOTAL", 3)):
+        rows = {row[0]: row for row in _sheet(authenticated_client, url)}
+        assert (rows[total][2], rows[total][column]) == (1, None)
+        assert [text for text in rows if text.startswith(NOTE)]
 
 
 @pytest.mark.parametrize(
@@ -400,8 +469,11 @@ def test_amounts_are_shown_when_they_give_no_rate_away(
     assert _get(http, "/api/budget/summary").get_json()["total_consumed"] == everybodys
     row = _project_report(user, can_view_all=False)["projects_data"][0]
     assert (row["total_hours"], row["billable_amount"]) == (1.0, own)
-    assert _sheet(http, PROJECT_EXCEL)[0][5] == own
+    unpaid = _unpaid(http)
+    assert (unpaid["client_data"][0]["projects"][0]["rate"], unpaid["summary"]["total_estimated_amount"]) == (own, own)
+    assert (_sheet(http, PROJECT_EXCEL)[0][5], _sheet(http, UNPAID_EXCEL)[0][3]) == (own, own)
     assert NOTE not in _page(http, "/reports/project", **PERIOD)
+    assert HIDDEN_NOTE in _page(http, "/reports/unpaid-hours", **PERIOD)
 
 
 @pytest.mark.parametrize("who, sent", [("owner", 1), ("outsider", 0)])
@@ -426,6 +498,130 @@ def test_client_page_hides_the_cost_with_a_personal_rate(authenticated_client, u
     db.session.commit()
     page = _page(authenticated_client, f"/clients/{site.client_id}/edit")
     assert ("1400.00" in page, "1600.00" in page) == (False, not personal)
+
+
+# ----------------------------------------------------------------------
+# Several currencies, and the pages that value hours without a report
+# ----------------------------------------------------------------------
+@pytest.fixture
+def two_currencies(team):
+    """Site is in USD, 1,300 with Anna's rate; Depot of the same client in EUR, 10 h of Ivan's at 53."""
+    ivan, anna, site = team
+    _rate(site, anna, "60")
+    site.currency_code = "USD"
+    depot = ProjectFactory(
+        name="Depot", client_id=site.client_id, hourly_rate=Decimal("53"), currency_code="EUR", created_by=ivan.id
+    )
+    _log(ivan, depot, MONDAY, 10)
+    db.session.commit()
+    return site
+
+
+def test_unpaid_hours_have_an_amount_per_currency(admin_authenticated_client, two_currencies):
+    http = admin_authenticated_client
+    unpaid = _unpaid(http)
+    summary, row = unpaid["summary"], unpaid["client_data"][0]
+    assert summary["total_estimated_amount"] is row["estimated_amount"] is None
+    assert summary["by_currency"] == {
+        "EUR": {"total_estimated_amount": 530},
+        "USD": {"total_estimated_amount": 1300},
+    }
+    assert row["by_currency"] == {"EUR": {"estimated_amount": 530}, "USD": {"estimated_amount": 1300}}
+    page = _page(http, "/reports/unpaid-hours", **PERIOD)
+    assert page.count(">EUR 530.00<") == page.count(">USD 1300.00<") == 2 and "1830" not in page
+
+    book = load_workbook(io.BytesIO(_get(http, UNPAID_EXCEL, **PERIOD).data))
+    rows = [row for row in book["Summary"].iter_rows(min_row=4, values_only=True) if row[0]]
+    assert rows == [
+        ("Acme", "Depot", 10, 530, "EUR"),
+        ("Acme", "Site", 15, 1300, "USD"),
+        ("TOTAL", None, 25, None, None),
+        ("TOTAL", None, None, 530, "EUR"),
+        ("TOTAL", None, None, 1300, "USD"),
+    ]
+    assert [cell.value for cell in book["Acme-Site"][5]][:3] == ["Estimated Amount:", 1300, "USD"]
+
+    unbilled = InvoiceService().get_unbilled_report()
+    assert [(row["currency"], row["amount"]) for row in unbilled["projects"]] == [("USD", 1300), ("EUR", 530)]
+    assert unbilled["total_amount"] is None
+    assert unbilled["by_currency"] == {"EUR": {"total_amount": 530}, "USD": {"total_amount": 1300}}
+
+    other = ProjectFactory(client_id=ClientFactory().id, hourly_rate=Decimal("40"), currency_code="USD")
+    _log(two_currencies.time_entries.first().user, other, MONDAY, 3)
+    db.session.commit()
+    # The only currency of that client is named too; also alone on the page, since the settings have another one
+    assert _page(http, "/reports/unpaid-hours", **PERIOD).count(">USD 120.00<") == 1
+    assert _page(http, "/reports/unpaid-hours", client_id=other.client_id, **PERIOD).count(">USD 120.00<") == 2
+    book = load_workbook(io.BytesIO(_get(http, UNPAID_EXCEL, client_id=other.client_id, **PERIOD).data))
+    assert [row[3:] for row in book["Summary"].iter_rows(min_row=4, values_only=True) if row[0]] == [(120, "USD")] * 2
+
+
+def test_analytics_value_hours_per_currency(admin_authenticated_client, two_currencies):
+    """The amounts of the project report; a chart draws one currency, the one of the settings."""
+    http = admin_authenticated_client
+    revenue, compared = _get(http, REVENUE).get_json(), _get(http, COMPARISON).get_json()
+    assert revenue["total_revenue"] is revenue["avg_hourly_rate"] is None
+    assert revenue["by_currency"] == {"EUR": {"total_revenue": 530}, "USD": {"total_revenue": 1300}}
+    assert (revenue["currency"], revenue["project_labels"], revenue["project_revenue"]) == ("EUR", ["Depot"], [530])
+    assert compared["potential_revenue"] is compared["outstanding"] is compared["collection_rate"] is None
+    assert compared["by_currency"] == {"EUR": {"potential_revenue": 530}, "USD": {"potential_revenue": 1300}}
+
+    ivan = two_currencies.time_entries.first().user
+    two_currencies.created_by = ivan.id
+    db.session.commit()
+    card = compute_value_dashboard_for_tests(ivan)
+    assert card["estimated_value_tracked"] is None
+    assert card["by_currency"] == {
+        "EUR": {"estimated_value_tracked": 530},
+        "USD": {"estimated_value_tracked": 1000},
+    }
+
+
+def test_analytics_in_one_currency_count_the_same_hours_as_before(authenticated_client, user, team):
+    """Analytics take the billable hours of projects with a rate; the card on the main page all of the person's hours."""
+    site = team[2]
+    client = site.client_obj
+    client.default_hourly_rate, client.currency_code = Decimal("80"), "USD"
+    _log(user, site, MONDAY, 2)
+    _log(user, site, MONDAY, 1).billable = False
+    _log(user, ProjectFactory(client_id=client.id, hourly_rate=None), MONDAY, 1)
+    direct = _log(user, site, MONDAY, 1)
+    direct.project_id, direct.client_id = None, client.id
+    db.session.commit()
+
+    revenue, compared = (_get(authenticated_client, url).get_json() for url in (REVENUE, COMPARISON))
+    assert (revenue["total_revenue"], revenue["billable_hours"], revenue["avg_hourly_rate"]) == (200, 4, 50)
+    assert (revenue["currency"], revenue["project_labels"], revenue["project_revenue"]) == ("USD", ["Site"], [200])
+    assert (compared["potential_revenue"], compared["outstanding"], compared["currency"]) == (200, 200, "USD")
+    card = compute_value_dashboard_for_tests(user)
+    assert (card["estimated_value_tracked"], card["estimated_value_currency"]) == (460, "USD")
+
+
+@pytest.mark.parametrize("who, amount, average", [("owner", 120, 40), ("worker", 20, None), ("outsider", 20, None)])
+def test_analytics_leave_the_amounts_of_a_closed_project_out(authenticated_client, user, site, who, amount, average):
+    """No total, average or bar of the chart has them; without another project there is no amount at all, not 0."""
+    _make(user, who, site)
+    depot, hidden = _open_project(user, site.client_id), who != "owner"
+
+    def amounts():
+        revenue, compared = (_get(authenticated_client, url).get_json() for url in (REVENUE, COMPARISON))
+        card = compute_value_dashboard_for_tests(user)
+        assert revenue["amounts_hidden"] is compared["amounts_hidden"] is card["amounts_hidden"] is hidden
+        assert compared["outstanding"] == (None if hidden else amount)
+        return (
+            [revenue["total_revenue"], compared["potential_revenue"], card["estimated_value_tracked"]],
+            revenue["avg_hourly_rate"],
+            dict(zip(revenue["project_labels"], revenue["project_revenue"], strict=True)),
+        )
+
+    assert amounts() == ([amount] * 3, average, {"Depot": 20} if hidden else {"Depot": 20, "Site": 100})
+    chart = _get(authenticated_client, "/api/analytics/project-efficiency", days=365).get_json()
+    of_projects = dict(zip(chart["labels"], chart["datasets"][1]["data"], strict=True))
+    assert (of_projects["Depot"], of_projects["Site"] is None) == (20, hidden)
+    if hidden:
+        TimeEntry.query.filter_by(project_id=depot.id).delete()
+        db.session.commit()
+        assert amounts() == ([None] * 3, None, {})
 
 
 @pytest.mark.parametrize("who, shown", [("owner", True), ("worker", False)])

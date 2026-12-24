@@ -61,6 +61,7 @@
         </thead>
         <tbody>
             {% for project in projects %}
+            {% set unit = ' ' ~ project.effective_currency if project.effective_currency else '' %}
             <tr class="border-b border-border-light dark:border-border-dark hover:bg-gray-50 dark:hover:bg-gray-800">
                 {% if current_user.is_admin %}
                 <td class="p-4">
@@ -104,7 +105,7 @@
                 </td>
                 <td class="p-4" data-label="{{ _('Rate') }}">
                     {% if project.hourly_rate %}
-                        <span class="px-2 py-1 rounded-md text-xs font-medium bg-primary/10 text-primary">{{ '%.2f'|format(project.hourly_rate|float) }}/h</span>
+                        <span class="px-2 py-1 rounded-md text-xs font-medium bg-primary/10 text-primary">{{ '%.2f'|format(project.hourly_rate|float) }}{{ unit }}/h</span>
                     {% else %}
                         <span class="text-text-muted-light dark:text-text-muted-dark">—</span>
                     {% endif %}
@@ -121,7 +122,7 @@
                         {% else %}
                             {% set badge_classes = 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-300' %}
                         {% endif %}
-                        <span class="px-2 py-1 rounded-full text-xs font-medium whitespace-nowrap {{ badge_classes }}">{{ pct|round(0) }}%</span>
+                        <span class="px-2 py-1 rounded-full text-xs font-medium whitespace-nowrap {{ badge_classes }}">{{ pct|round(0) }}%{% include 'projects/_budget_incomplete_mark.html' %}</span>
                     {% else %}
                         <span class="text-text-muted-light dark:text-text-muted-dark">—</span>
                     {% endif %}
@@ -141,6 +142,7 @@
     <div id="gridView" class="view-container hidden">
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {% for project in projects %}
+            {% set unit = ' ' ~ project.effective_currency if project.effective_currency else '' %}
             <div class="project-card bg-card-light dark:bg-card-dark rounded-lg shadow-md hover:shadow-lg transition-all duration-200 relative overflow-hidden group">
                 <!-- Quick Actions on Hover -->
                 <div class="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity z-10">
@@ -213,7 +215,7 @@
                                     {% if pct >= 90 %}text-red-600
                                     {% elif pct >= 70 %}text-amber-600
                                     {% else %}text-green-600{% endif %}">
-                                    {{ pct|round(0) }}%
+                                    {{ pct|round(0) }}%{% include 'projects/_budget_incomplete_mark.html' %}
                                 </span>
                             </div>
                             <div class="w-full h-2 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
@@ -225,7 +227,7 @@
                                 </div>
                             </div>
                             <div class="text-xs text-text-muted-light dark:text-text-muted-dark mt-1">
-                                {{ "%.2f"|format(consumed) }} / {{ "%.2f"|format(total) }}
+                                {{ "%.2f"|format(consumed) }} / {{ "%.2f"|format(total) }}{{ unit }}
                             </div>
                         </div>
                     {% endif %}
@@ -263,7 +265,7 @@
                             {% endif %}
                             {% if project.hourly_rate %}
                             <span class="text-xs text-text-muted-light dark:text-text-muted-dark">
-                                {{ '%.2f'|format(project.hourly_rate|float) }}/h
+                                {{ '%.2f'|format(project.hourly_rate|float) }}{{ unit }}/h
                             </span>
                             {% endif %}
                         </div>

@@ -56,7 +56,9 @@ def reports():
     from app.telemetry.otel_setup import business_span, record_report_generated
 
     with business_span("report.generate", user_id=current_user.id, report_type="summary"):
-        result = reporting_service.get_reports_summary(user_id=current_user.id, is_admin=current_user.is_admin)
+        result = reporting_service.get_reports_summary(
+            user_id=current_user.id, is_admin=current_user.is_admin, currency=request.args.get("currency")
+        )
     record_report_generated()
 
     # Track report access
@@ -143,6 +145,7 @@ def project_report():
         user_id_filter=user_id,
         current_user_id=current_user.id,
         can_view_all=can_view_all,
+        currency=request.args.get("currency"),
     )
     return render_template(
         "reports/project_report.html",
@@ -1239,6 +1242,7 @@ def export_project_excel():
     entries = query.all()
 
     # Aggregate by project
+    from app.services import ReportingService
     from app.utils.hour_rates import HoursValue, RateTable, round_money, total_shown
     from app.utils.scope_filter import projects_with_hidden_rates
 
@@ -1269,10 +1273,15 @@ def export_project_excel():
         if entry.billable and project.billable:
             agg["billable_hours"] += hours
             values[project.id].add(entry, rates)
+    days, by_project = ReportingService.get_billable_days(entries, rates, hidden)
     for project_id, value in values.items():
         agg = projects_map[project_id]
+        agg["by_currency"] = by_project.get(project_id, {})
         if project_id in hidden:
             agg["hourly_rate"] = agg["billable_amount"] = agg["total_value"] = None
+            continue
+        if len(agg["by_currency"]) > 1:
+            agg["hourly_rate"] = agg["billable_amount"] = None
             continue
         agg["billable_amount"] = float(round_money(value.amount))
         if value.hours:
@@ -1290,7 +1299,9 @@ def export_project_excel():
         export_type="project_report",
         num_projects=len(projects_data),
     ):
-        output, filename = create_project_report_excel(projects_data, start_date, end_date, total_amount)
+        output, filename = create_project_report_excel(
+            projects_data, start_date, end_date, total_amount, days, request.args.get("currency")
+        )
     record_export_duration_seconds(time.monotonic() - _exp_t0, "project_report")
 
     # Track event
@@ -1771,12 +1782,14 @@ def unpaid_hours_report():
                         "total_hours": d["total_hours"],
                         "billable_hours": d["billable_hours"],
                         "estimated_amount": d["estimated_amount"],
+                        "by_currency": d["by_currency"],
                         "projects": [
                             {
                                 "project_id": p["project"].id,
                                 "project_name": p["project"].name,
                                 "hours": p["hours"],
                                 "rate": p["rate"],
+                                "currency": p["currency"],
                             }
                             for p in d["projects"]
                         ],
@@ -1878,6 +1891,13 @@ def export_unpaid_hours_excel():
         pass
 
     # Group by project
+    from app.utils.hour_rates import RateTable, amounts_json, value_by_day
+    from app.utils.invoice_currency import settings_currency
+    from app.utils.scope_filter import projects_with_hidden_rates
+
+    project_ids = {entry.project_id for entry in unpaid_entries}
+    rates = RateTable(project_ids)
+    hidden = projects_with_hidden_rates(current_user, project_ids)
     project_data = {}
     for entry in unpaid_entries:
         # Get project
@@ -1899,20 +1919,25 @@ def export_unpaid_hours_excel():
                 "client": client,
                 "entries": [],
                 "total_hours": 0.0,
-                "estimated_amount": 0.0,
             }
 
         hours = entry.duration_hours
         project_data[project_id]["total_hours"] += hours
         project_data[project_id]["entries"].append(entry)
 
-        # Calculate estimated amount
-        rate = 0.0
-        if project.hourly_rate:
-            rate = float(project.hourly_rate)
-        elif client and client.default_hourly_rate:
-            rate = float(client.default_hourly_rate)
-        project_data[project_id]["estimated_amount"] += hours * rate
+    # Amounts in different currencies are not added up: each currency has a total. The codes are named
+    # then, and also when the only currency is not the one of the settings
+    currency = settings_currency(Settings.get_settings())
+    all_days = []
+    for data in project_data.values():
+        days = value_by_day(data["entries"], rates, currency)
+        data.update(amounts_json(days, "estimated_amount", hidden))
+        sums = {code: row["estimated_amount"] for code, row in data["by_currency"].items()}
+        data["currency"] = ", ".join(sums if len(sums) < 2 else [f"{code} {sums[code]:.2f}" for code in sums])
+        all_days += days
+    totals = amounts_json(all_days, "estimated_amount", hidden)
+    several = len(totals["by_currency"]) > 1
+    name_currency = several or next(iter(totals["by_currency"]), currency) != currency
 
     # Create Excel file
     from openpyxl import Workbook
@@ -1940,7 +1965,7 @@ def export_unpaid_hours_excel():
     title_cell.alignment = Alignment(horizontal="center")
 
     # Summary headers
-    summary_headers = ["Client", "Project", "Total Hours", "Estimated Amount"]
+    summary_headers = ["Client", "Project", "Total Hours", "Estimated Amount"] + ["Currency"] * name_currency
     for col_num, header in enumerate(summary_headers, 1):
         cell = summary_ws.cell(row=3, column=col_num, value=header)
         cell.font = header_font
@@ -1951,7 +1976,6 @@ def export_unpaid_hours_excel():
     # Summary data
     row_num = 4
     total_hours = 0.0
-    total_amount = 0.0
 
     if not project_data:
         # No data message
@@ -1968,10 +1992,11 @@ def export_unpaid_hours_excel():
             summary_ws.cell(row=row_num, column=2, value=data["project"].name).border = border
             summary_ws.cell(row=row_num, column=3, value=round(data["total_hours"], 2)).border = border
             summary_ws.cell(row=row_num, column=3).number_format = "0.00"
-            summary_ws.cell(row=row_num, column=4, value=round(data["estimated_amount"], 2)).border = border
+            summary_ws.cell(row=row_num, column=4, value=data["estimated_amount"]).border = border
             summary_ws.cell(row=row_num, column=4).number_format = "0.00"
+            if name_currency:
+                summary_ws.cell(row=row_num, column=5, value=data["currency"]).border = border
             total_hours += data["total_hours"]
-            total_amount += data["estimated_amount"]
             row_num += 1
 
         # Summary totals
@@ -1980,8 +2005,23 @@ def export_unpaid_hours_excel():
         summary_ws.cell(row=row_num, column=2, value="").font = Font(bold=True)
         summary_ws.cell(row=row_num, column=3, value=round(total_hours, 2)).font = Font(bold=True)
         summary_ws.cell(row=row_num, column=3).number_format = "0.00"
-        summary_ws.cell(row=row_num, column=4, value=round(total_amount, 2)).font = Font(bold=True)
+        summary_ws.cell(row=row_num, column=4, value=totals["estimated_amount"]).font = Font(bold=True)
         summary_ws.cell(row=row_num, column=4).number_format = "0.00"
+        if name_currency and not several:
+            summary_ws.cell(row=row_num, column=5, value=next(iter(totals["by_currency"]))).font = Font(bold=True)
+        if several:
+            for code, amounts in totals["by_currency"].items():
+                row_num += 1
+                summary_ws.cell(row=row_num, column=1, value="TOTAL").font = Font(bold=True)
+                summary_ws.cell(row=row_num, column=4, value=amounts["estimated_amount"]).font = Font(bold=True)
+                summary_ws.cell(row=row_num, column=4).number_format = "0.00"
+                summary_ws.cell(row=row_num, column=5, value=code).font = Font(bold=True)
+        if hidden:
+            summary_ws.cell(
+                row=row_num + 1,
+                column=1,
+                value=_("Some amounts are not shown: you do not have access to the rates of those projects."),
+            )
 
     # Auto-adjust column widths for summary
     for col_idx in range(1, len(summary_headers) + 1):
@@ -2027,8 +2067,10 @@ def export_unpaid_hours_excel():
             ws.cell(row=4, column=2, value=round(data["total_hours"], 2))
             ws.cell(row=4, column=2).number_format = "0.00"
             ws.cell(row=5, column=1, value="Estimated Amount:").font = Font(bold=True)
-            ws.cell(row=5, column=2, value=round(data["estimated_amount"], 2))
+            ws.cell(row=5, column=2, value=data["estimated_amount"])
             ws.cell(row=5, column=2).number_format = "0.00"
+            if name_currency:
+                ws.cell(row=5, column=3, value=data["currency"])
 
             # Headers
             headers = ["User", "Task", "Date", "Start Time", "End Time", "Duration (hours)", "Notes"]

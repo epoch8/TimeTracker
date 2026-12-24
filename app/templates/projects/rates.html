@@ -50,7 +50,7 @@
                     <span class="text-text-muted-light dark:text-text-muted-dark">{{ _('Everyone') }}</span>
                     {% endif %}
                 </td>
-                <td class="px-6 py-4 font-medium" data-label="{{ _('Hourly Rate') }}">{{ '%.2f'|format(override.hourly_rate) }}</td>
+                <td class="px-6 py-4 font-medium" data-label="{{ _('Hourly Rate') }}">{{ '%.2f'|format(override.hourly_rate) }}{% if project.effective_currency %} {{ project.effective_currency }}{% endif %}</td>
                 <td class="px-6 py-4" data-label="{{ _('From') }}">
                     {% if override.effective_from %}{{ override.effective_from|format_date }}{% else %}—{% endif %}
                 </td>

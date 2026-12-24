@@ -178,6 +178,7 @@ class ExpenseService:
 
         # An issued invoice bills this expense: its amount, date and billable flag stay
         from app.services.invoice_costs_service import InvoiceCostsService
+        from app.services.invoice_fx_service import ConversionError, ensure_billed_rate
 
         locked_fields = {
             name: kwargs[key]
@@ -198,6 +199,10 @@ class ExpenseService:
                 "message": InvoiceCostsService.lock_message(expense, locked),
                 "error": "expense_invoiced",
             }
+        try:
+            ensure_billed_rate(expense, kwargs.get("currency_code", expense.currency_code))
+        except ConversionError as exc:
+            return {"success": False, "message": exc.message, "error": exc.code, "details": exc.details}
 
         # Update fields (status/reimbursed/invoiced require dedicated approve/reject flows)
         for field in ("title", "description", "category", "currency_code", "payment_method", "tags", "notes"):
@@ -218,6 +223,7 @@ class ExpenseService:
             for bfield in ("reimbursed", "invoiced"):
                 if bfield in kwargs:
                     setattr(expense, bfield, bool(kwargs[bfield]))
+        InvoiceCostsService.expense_changed(expense)
 
         if not safe_commit("update_expense", {"expense_id": expense_id, "user_id": user_id}):
             return {

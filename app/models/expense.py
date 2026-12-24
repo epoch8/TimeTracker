@@ -1,9 +1,12 @@
 from datetime import datetime
 from decimal import Decimal
+from typing import Any, Dict, List
 
 from sqlalchemy import Index
+from sqlalchemy.orm import InstrumentedAttribute, Query
 
 from app import db
+from app.utils.invoice_currency import currency_totals_json, sum_by_currency
 
 
 class Expense(db.Model):
@@ -305,13 +308,38 @@ class Expense(db.Model):
         return float(total)
 
     @classmethod
+    def get_totals_by_currency(cls, query: Query) -> Dict[str, Dict[str, Decimal]]:
+        """``total_amount`` with tax of the expenses that a query finds, see ``sum_by_currency``"""
+        total = db.func.sum(cls.amount + db.func.coalesce(cls.tax_amount, 0)).label("total_amount")
+        rows = query.with_entities(cls.currency_code, total).group_by(cls.currency_code)
+        return sum_by_currency(rows, {"total_amount": lambda row: row.total_amount})
+
+    @classmethod
+    def get_totals_by(cls, query: Query, column: InstrumentedAttribute) -> List[Dict[str, Any]]:
+        """Totals of the expenses that a query finds for each value of a column, under the name of the column
+
+        ``total_amount`` is None for several currencies: ``by_currency`` has the amount in each.
+        """
+        total = db.func.sum(cls.amount + db.func.coalesce(cls.tax_amount, 0)).label("total_amount")
+        columns = (column.label("value"), cls.currency_code, total, db.func.count(cls.id).label("expense_count"))
+        by_value = {}
+        for row in query.with_entities(*columns).group_by(column, cls.currency_code):
+            by_value.setdefault(row.value, []).append(row)
+
+        amounts = {"total_amount": lambda row: row.total_amount}
+        return [
+            {
+                column.key: value,
+                **currency_totals_json(sum_by_currency(rows, amounts), amounts),
+                "count": sum(row.expense_count for row in rows),
+            }
+            for value, rows in by_value.items()
+        ]
+
+    @classmethod
     def get_expenses_by_category(cls, user_id=None, start_date=None, end_date=None, status=None):
-        """Get expenses grouped by category"""
-        query = db.session.query(
-            cls.category,
-            db.func.sum(cls.amount + db.func.coalesce(cls.tax_amount, 0)).label("total_amount"),
-            db.func.count(cls.id).label("count"),
-        )
+        """Get expenses grouped by category, see ``get_totals_by``"""
+        query = cls.query
 
         if user_id:
             query = query.filter(cls.user_id == user_id)
@@ -325,12 +353,7 @@ class Expense(db.Model):
         if status:
             query = query.filter(cls.status == status)
 
-        results = query.group_by(cls.category).all()
-
-        return [
-            {"category": category, "total_amount": float(total_amount), "count": count}
-            for category, total_amount, count in results
-        ]
+        return cls.get_totals_by(query, cls.category)
 
     @classmethod
     def get_pending_approvals(cls, user_id=None):

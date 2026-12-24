@@ -32,7 +32,7 @@ class InvoiceService:
 
     @staticmethod
     def _resolve_currency_for_project(project) -> str:
-        """Resolve invoice currency: client custom field → system settings → EUR."""
+        """Resolve invoice currency: client custom field → project (or its client) → system settings → EUR."""
         from app.models import Settings
 
         client = getattr(project, "client_obj", None)
@@ -40,6 +40,8 @@ class InvoiceService:
             currency = (client.custom_fields or {}).get("currency")
             if currency:
                 return str(currency).upper()[:3]
+        if project.effective_currency:
+            return project.effective_currency
         settings = Settings.get_settings()
         if settings and getattr(settings, "currency", None):
             return settings.currency
@@ -119,7 +121,10 @@ class InvoiceService:
         if not entries:
             return {"success": False, "message": "No billable time entries found", "error": "no_entries"}
 
-        from app.services.invoice_time_service import InvoiceTimeService
+        from app.models import Expense
+        from app.services.currency_service import CurrencyService
+        from app.services.invoice_fx_service import InvoiceFx
+        from app.services.invoice_time_service import InvoiceTimeError, InvoiceTimeService
 
         time_links = InvoiceTimeService()
         conflict = self._already_invoiced_result(time_links.find_conflicts(entries))
@@ -134,16 +139,22 @@ class InvoiceService:
         if not entries:
             return {"success": False, "message": "No billable time entries found", "error": "no_entries"}
 
-        # Generate invoice number
-        invoice_number = self.invoice_repo.generate_invoice_number()
-
         # Totals are recomputed from the line items below (rate per entry)
         subtotal = Decimal("0.00")
 
         # Resolve tax rate and currency from project/client/settings
-        resolved_issue_date = issue_date or date.today()
+        resolved_issue_date = issue_date or CurrencyService.today()
         tax_rate = self._resolve_tax_rate_for_project(project, resolved_issue_date)
         currency_code = self._resolve_currency_for_project(project)
+        expenses = Expense.get_uninvoiced_expenses(project_id=project_id) if include_expenses else []
+        # Exchange rates before anything is written: without one of them there is no invoice
+        try:
+            fx = InvoiceFx.for_new(currency_code, resolved_issue_date, [*entries, *expenses])
+        except InvoiceTimeError as exc:
+            return self._invoice_time_error_payload(exc)
+
+        # Generate invoice number
+        invoice_number = self.invoice_repo.generate_invoice_number()
         tax_amount = subtotal * (tax_rate / 100)
         total_amount = subtotal + tax_amount
 
@@ -164,6 +175,7 @@ class InvoiceService:
             currency_code=currency_code,
             created_by=created_by,
         )
+        invoice.fx_rates = fx.rates
 
         # Flush so the invoice receives its primary key before we build the
         # invoice items below — InvoiceItem.invoice_id is NOT NULL, and the
@@ -172,17 +184,13 @@ class InvoiceService:
 
         # Create invoice items from time entries
         lines = time_links.add_entries(
-            invoice, entries, hours_layout, line_template, created_by=created_by, project=project
+            invoice, entries, hours_layout, line_template, created_by=created_by, project=project, fx=fx
         )
 
         grouped_entries = lines.items  # for telemetry line_item_count
 
-        if include_expenses:
-            from app.models import Expense
-
-            uninvoiced_expenses = Expense.get_uninvoiced_expenses(project_id=project_id)
-            for expense in uninvoiced_expenses:
-                expense.mark_as_invoiced(invoice.id)
+        for expense in expenses:
+            expense.mark_as_invoiced(invoice.id)
 
         # Derive subtotal/tax/total from the persisted line items. Invoice.__init__
         # ignores subtotal/tax_amount/total_amount kwargs, so the values passed to
@@ -460,6 +468,13 @@ class InvoiceService:
                     "previous_status": previous_status,
                     "status": previous_status,
                 }
+
+        if prev == "draft" and invoice.fx_rates:
+            # It keeps the exchange rates of what it bills now, not of what was taken off it since
+            from app.services.invoice_fx_service import used_rates
+
+            lock_invoice(invoice)
+            invoice.fx_rates = used_rates(invoice)
 
         from app.utils import billing_entities as billing
 
@@ -851,17 +866,37 @@ class InvoiceService:
 
         from app.services.payment_service import payment_currency
 
-        self.invoice_repo.lock(invoice)
-        if invoice.status == "draft" and "currency_code" in kwargs:
-            kwargs["currency_code"] = payment_currency(kwargs["currency_code"], invoice)
-            currency_error = self.currency_change_error(invoice, kwargs["currency_code"])
+        change = None
+        if invoice.status == "draft":
+            from app.services.draft_currency_service import DraftCurrencyChange
+            from app.services.invoice_time_service import InvoiceTimeError
+
+            if "currency_code" in kwargs:
+                kwargs["currency_code"] = payment_currency(kwargs["currency_code"], invoice)
+            now = (invoice.currency_code, invoice.issue_date)
+            new = (kwargs.get("currency_code") or now[0], kwargs.get("issue_date") or now[1])
+            try:
+                if new != now:
+                    change = DraftCurrencyChange(invoice, *new)
+                    change.hold()
+            except InvoiceTimeError as exc:
+                return self._invoice_time_error_payload(exc)
+            currency_error = self.currency_change_error(invoice, new[0])
             if currency_error:
                 return {"success": False, "message": currency_error, "error": "invoice_has_payments"}
+        if change is None:  # a change has held the invoice already, after a bank was asked for the rates
+            self.invoice_repo.lock(invoice)
 
         # After the lock above: the invoice may have been issued meanwhile
         issued_error = self.issued_change_error(invoice, kwargs)
         if issued_error:
             return {"success": False, "message": issued_error, "error": "invoice_issued"}
+
+        if change is not None and change.converts:
+            try:
+                change.apply()
+            except InvoiceTimeError as exc:
+                return self._invoice_time_error_payload(exc)
 
         # Update fields. Drafts refresh name/email/address from the linked Client;
         # issued invoices keep their frozen snapshot (client_* kwargs are ignored when draft sync runs).
@@ -962,6 +997,7 @@ class InvoiceService:
         page: int = 1,
         per_page: int = 50,
         project_id: Optional[int] = None,
+        total_in: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         List invoices with filtering.
@@ -974,6 +1010,7 @@ class InvoiceService:
             user_id: User ID for filtering (non-admin users)
             is_admin: Whether user is admin
             project_id: Only invoices of this project
+            total_in: Also add up the summary in this currency (empty: the usual one). May ask a bank for rates
 
         Returns:
             dict with 'invoices', 'summary' keys
@@ -982,7 +1019,7 @@ class InvoiceService:
 
         from sqlalchemy.orm import joinedload
 
-        from app.utils.invoice_currency import single_currency_totals, sum_by_currency
+        from app.utils.invoice_currency import single_currency_totals, sum_by_currency, sum_in_currency
 
         query = self.invoice_repo.query()
 
@@ -1055,10 +1092,12 @@ class InvoiceService:
             "overdue_amount": lambda inv: inv.outstanding_amount if inv.status == "overdue" else 0,
             "outstanding_amount": owed,
         }
-        by_currency = sum_by_currency(all_invoices, amounts)
+        counted = [inv for inv in all_invoices if inv.status != "cancelled"]
+        by_currency = sum_by_currency(counted, amounts)
         summary = {
             "total_invoices": len(all_invoices),
             "by_currency": by_currency,
+            "total": None if total_in is None else sum_in_currency(counted, amounts, lambda i: i.issue_date, total_in),
             # One number each only while all amounts are in one currency, else None
             **{
                 name: None if amount is None else float(amount)
@@ -1272,6 +1311,7 @@ class InvoiceService:
     @staticmethod
     def _invoice_time_error_payload(exc) -> Dict[str, Any]:
         """Client-safe failure dict from InvoiceTimeError attributes (never str(exc))."""
+        from app.services.invoice_fx_service import ConversionError
         from app.services.invoice_time_service import TimeEntriesNotBillableError, TimeEntryAlreadyInvoicedError
 
         code = getattr(exc, "code", "invoice_time_error")
@@ -1289,6 +1329,9 @@ class InvoiceService:
             if entry_id is not None:
                 payload["time_entry_ids"] = [entry_id]
             return payload
+        if isinstance(exc, ConversionError):
+            payload.update(message=exc.message, details=exc.details)
+            return payload
         payload["message"] = "Could not update linked time entries"
         return payload
 
@@ -1300,6 +1343,7 @@ class InvoiceService:
         unbilled_entries (list), groups (dict project_id -> entries), projects_by_id, currency.
         """
         from app.models import Client, Project, Settings
+        from app.utils.invoice_currency import currency_of_projects
 
         client = Client.query.get(client_id)
         if not client:
@@ -1344,7 +1388,8 @@ class InvoiceService:
             groups.setdefault(pid, []).append(entry)
 
         settings = Settings.get_settings()
-        currency = settings.currency if settings else "EUR"
+        currency = currency_of_projects(client, [projects_by_id[pid] for pid in groups])
+        currency = currency or (settings.currency if settings else "EUR")
 
         return {
             "ok": True,
@@ -1378,25 +1423,43 @@ class InvoiceService:
                 "blocked_reason": br,
             }
 
+        from app.services.currency_service import CurrencyService
+        from app.services.invoice_fx_service import ConversionError, FxRateMissing, InvoiceFx
         from app.services.invoice_time_service import InvoiceTimeService
+        from app.utils.hour_rates import RateTable
+        from app.utils.invoice_currency import line_amount
         from app.utils.invoice_time_entry_items import LAYOUT_PROJECT, build_time_entry_lines
 
         time_links = InvoiceTimeService()
         entries: List[TimeEntry] = state["unbilled_entries"]
         groups: Dict[int, List[TimeEntry]] = state["groups"]
         projects_by_id = state["projects_by_id"]
-
         total_hours = sum(self._time_entry_hours_decimal(e) for e in entries)
-        estimated = Decimal("0")
+        estimated: Optional[Decimal] = Decimal("0")
         rate_warnings: List[str] = []
+        fx = None
+        try:
+            # Saved rates only: the page of the client does not wait for a bank
+            fx = InvoiceFx.for_new(currency, CurrencyService.today(), entries, ask_bank=False)
+        except ConversionError as exc:
+            later = _("Amounts are converted at the exchange rate of today when the invoice is created")
+            estimated, rate_warnings = None, [later if isinstance(exc, FxRateMissing) else exc.text.rstrip(".")]
+        rate_table = RateTable(groups)
         for pid, elist in groups.items():
             proj = projects_by_id.get(pid)
-            if not proj:
+            if not proj or fx is None:
                 continue
             # Same lines create_client_unbilled_invoice builds; nothing is added to the session
             layout, template = time_links.resolve_layout(proj, fallback_layout=LAYOUT_PROJECT)
-            lines = build_time_entry_lines(None, elist, layout=layout, template=template, project_name=proj.name)
-            estimated += sum((item.line_net for item in lines.items), Decimal("0"))
+            lines = build_time_entry_lines(
+                None,
+                elist,
+                layout=layout,
+                template=template,
+                project_name=proj.name,
+                rate_resolver=fx.entry_rates(elist, rate_table),
+            )
+            estimated += sum((line_amount(item, fx.rates) for item in lines.items), Decimal("0"))
             rate_warnings.extend(lines.warnings)
 
         pending_approval_entry_ids = self.pending_approval_entry_ids([e.id for e in entries])
@@ -1411,7 +1474,7 @@ class InvoiceService:
         return {
             "entry_count": len(entries),
             "total_hours": float(total_hours),
-            "estimated_total": float(estimated.quantize(Decimal("0.01"))),
+            "estimated_total": None if estimated is None else float(estimated.quantize(Decimal("0.01"))),
             "currency": currency,
             "blocked_reason": None,
             "pending_approval_entry_ids": pending_approval_entry_ids,
@@ -1427,11 +1490,16 @@ class InvoiceService:
         start_dt: Optional[datetime] = None,
         end_dt: Optional[datetime] = None,
     ) -> Dict[str, Any]:
-        """Unbilled hours and amount per project using invoice rate resolution."""
+        """Unbilled hours and amount per project using invoice rate resolution.
+
+        Amounts in different currencies are not added up: such an amount is None, next to it is ``by_currency``.
+        """
         from sqlalchemy.orm import joinedload
 
-        from app.models import Project, RateOverride, Settings
+        from app.models import Project, Settings
         from app.services.invoice_time_service import InvoiceTimeService
+        from app.utils.hour_rates import HoursOfDay, RateTable, amounts_json, average_rates, value_by_day
+        from app.utils.invoice_currency import settings_currency
 
         query = (
             InvoiceTimeService.unbilled_query()
@@ -1454,14 +1522,15 @@ class InvoiceService:
         if end_dt:
             query = query.filter(TimeEntry.start_time <= end_dt)
 
+        currency = settings_currency(Settings.get_settings())
         entries = query.order_by(TimeEntry.start_time.asc()).all()
         if not entries:
-            settings = Settings.get_settings()
             return {
                 "projects": [],
                 "total_hours": 0.0,
                 "total_amount": 0.0,
-                "currency": settings.currency if settings else "EUR",
+                "by_currency": {},
+                "currency": currency,
                 "pending_approval_entry_ids": [],
                 "warning": None,
             }
@@ -1477,16 +1546,17 @@ class InvoiceService:
         for entry in unbilled:
             by_project.setdefault(entry.project_id, []).append(entry)
 
+        rates = RateTable(by_project)
         project_rows = []
         total_hours = Decimal("0")
-        total_amount = Decimal("0")
+        all_days: List[HoursOfDay] = []
         for pid, elist in sorted(by_project.items(), key=lambda x: x[0]):
             proj = projects_by_id.get(pid)
             hrs = sum((self._time_entry_hours_decimal(e) for e in elist), Decimal("0"))
-            rate = RateOverride.resolve_rate(proj) if proj else Decimal("0")
-            amount = (hrs * rate).quantize(Decimal("0.01"))
+            days = value_by_day(elist, rates, currency)
+            rate, rate_currency = average_rates(days).get(pid, (None, None))
             total_hours += hrs
-            total_amount += amount
+            all_days += days
             project_rows.append(
                 {
                     "project_id": pid,
@@ -1494,13 +1564,14 @@ class InvoiceService:
                     "client_id": proj.client_id if proj else None,
                     "entry_count": len(elist),
                     "hours": float(hrs),
-                    "hourly_rate": float(rate),
-                    "amount": float(amount),
+                    "hourly_rate": rate,
+                    "currency": rate_currency,
+                    **amounts_json(days, "amount", set()),
                     "entry_ids": [e.id for e in elist],
                 }
             )
 
-        settings = Settings.get_settings()
+        totals = amounts_json(all_days, "total_amount", set())
         pending_approval_entry_ids = self.pending_approval_entry_ids([e.id for e in unbilled])
         warning = None
         if pending_approval_entry_ids:
@@ -1513,8 +1584,8 @@ class InvoiceService:
         return {
             "projects": project_rows,
             "total_hours": float(total_hours),
-            "total_amount": float(total_amount.quantize(Decimal("0.01"))),
-            "currency": settings.currency if settings else "EUR",
+            **totals,
+            "currency": next(iter(totals["by_currency"])) if len(totals["by_currency"]) == 1 else currency,
             "pending_approval_entry_ids": pending_approval_entry_ids,
             "warning": warning,
         }
@@ -1563,9 +1634,16 @@ class InvoiceService:
             }
 
         client = Client.query.get(client_id)
+        from app.services.currency_service import CurrencyService
+        from app.services.invoice_fx_service import InvoiceFx
+        from app.services.invoice_time_service import InvoiceTimeError, InvoiceTimeService
         from app.utils.invoice_defaults import due_date_for, terms_for
 
-        issue_date = date.today()
+        issue_date = CurrencyService.today()
+        try:
+            fx = InvoiceFx.for_new(currency, issue_date, state["unbilled_entries"])
+        except InvoiceTimeError as exc:
+            return self._invoice_time_error_payload(exc)
         # Due date and terms as on the client's latest invoice; notes differ per invoice, so none
         due_date = due_date_for(client_id, issue_date)
         invoice_number = self.invoice_repo.generate_invoice_number()
@@ -1610,6 +1688,7 @@ class InvoiceService:
             notes=notes,
             terms=terms,
         )
+        invoice.fx_rates = fx.rates
         if template_id:
             invoice.template_id = template_id
 
@@ -1618,7 +1697,6 @@ class InvoiceService:
 
         item_count = 0
         warnings: List[str] = []
-        from app.services.invoice_time_service import InvoiceTimeError, InvoiceTimeService
 
         time_links = InvoiceTimeService()
         try:
@@ -1635,6 +1713,7 @@ class InvoiceService:
                     project=proj,
                     remember=False,
                     fallback_layout=LAYOUT_PROJECT,
+                    fx=fx,
                 )
                 item_count += len(lines.items)
                 warnings.extend(lines.warnings)
@@ -1864,8 +1943,13 @@ class InvoiceService:
         if not project:
             return {"success": False, "message": "Invalid project", "error": "invalid_project"}
 
-        from app.services.invoice_time_service import InvoiceTimeService
+        from app.services.invoice_fx_service import InvoiceFx, not_converted_warning
+        from app.services.invoice_time_service import InvoiceTimeError, InvoiceTimeService
 
+        try:
+            fx = InvoiceFx.for_draft(invoice, entries)
+        except InvoiceTimeError as exc:
+            return self._invoice_time_error_payload(exc)
         time_links = InvoiceTimeService()
         # Same set the picker offers (decided before this invoice's own links are dropped)
         eligible = time_links.eligible_entry_ids(invoice, [e.id for e in entries])
@@ -1897,15 +1981,20 @@ class InvoiceService:
             BillableTimeEntry(entry=e, billable_hours=previous_hours[e.id]) if e.id in previous_hours else e
             for e in entries
         ]
-        lines = time_links.add_entries(
-            invoice,
-            to_bill,
-            hours_layout,
-            line_template,
-            hours_by_entry=previous_hours,
-            created_by=user_id,
-            project=project,
-        )
+        try:
+            lines = time_links.add_entries(
+                invoice,
+                to_bill,
+                hours_layout,
+                line_template,
+                hours_by_entry=previous_hours,
+                created_by=user_id,
+                project=project,
+                fx=fx,
+            )
+        except InvoiceTimeError as exc:
+            db.session.rollback()
+            return self._invoice_time_error_payload(exc)
         # Replaced lines: entries no new line keeps give back the prepaid hours they used on this draft
         time_links.release_dropped_prepaid(invoice, previous_hours.keys())
 
@@ -1920,7 +2009,7 @@ class InvoiceService:
             "success": True,
             "message": "Invoice items generated from time entries",
             "invoice": invoice,
-            "warnings": lines.warnings,
+            "warnings": [*lines.warnings, *not_converted_warning(invoice)],
         }
 
     def generate_pdf_bytes(

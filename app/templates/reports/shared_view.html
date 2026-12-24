@@ -99,6 +99,8 @@
             const summary = document.createElement('div');
             summary.className = 'grid grid-cols-1 md:grid-cols-3 gap-4';
             Object.entries(reportData.summary).forEach(([key, value]) => {
+                // An amount in several currencies has no single number
+                if (key === 'total_amount' && value === null) value = Object.entries(reportData.summary.by_currency).map(([code, row]) => `${code.replace(/\W/g, '')} ${row[key].toFixed(2)}`).join(', ');
                 if (typeof value === 'object') return;
                 const card = document.createElement('div');
                 card.className = 'bg-card-light dark:bg-card-dark p-4 rounded-xl border border-border-light dark:border-border-dark';

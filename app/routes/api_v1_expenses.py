@@ -7,7 +7,7 @@ from decimal import Decimal
 
 from flask import Blueprint, g, jsonify, request
 
-from app.routes.api_v1_common import _parse_date
+from app.routes.api_v1_common import CONVERSION_ERRORS, _parse_date
 from app.utils.api_auth import require_api_token
 from app.utils.api_responses import error_response, forbidden_response, validation_error_response
 
@@ -178,8 +178,10 @@ def update_expense(expense_id):
         expense_id=expense_id, user_id=g.api_user.id, is_admin=g.api_user.is_admin, **update_kwargs
     )
     if not result.get("success"):
-        if result.get("error") == "expense_invoiced":
-            return error_response(result["message"], status_code=409, error_code="expense_invoiced")
+        if result.get("error") in ("expense_invoiced", *CONVERSION_ERRORS):
+            return error_response(
+                result["message"], status_code=409, error_code=result["error"], details=result.get("details")
+            )
         return error_response(result.get("message", "Could not update expense"), status_code=400)
     return jsonify({"message": "Expense updated successfully", "expense": result["expense"].to_dict()})
 

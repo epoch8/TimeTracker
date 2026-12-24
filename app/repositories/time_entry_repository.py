@@ -3,6 +3,7 @@ Repository for time entry data access operations.
 """
 
 from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 from typing import Iterable, List, Optional, Tuple
 
 from sqlalchemy import and_, or_
@@ -10,7 +11,7 @@ from sqlalchemy.orm import joinedload
 
 from app import db
 from app.constants import TimeEntrySource, TimeEntryStatus
-from app.models import Project, Task, TimeEntry, User
+from app.models import Client, Project, Task, TimeEntry, User
 from app.repositories.base_repository import BaseRepository
 
 # Hours of an entry in hundredths of an hour (36 s), half up, in whole numbers
@@ -368,3 +369,21 @@ class TimeEntryRepository(BaseRepository[TimeEntry]):
             )
             for total, project_id, user_id, *period in query.group_by(*keys)
         ]
+
+    def get_hours_without_project(self, user_id: int) -> List[Tuple[Decimal, Optional[str], int]]:
+        """
+        Return (hourly rate, currency code, hours) of the person's finished entries logged on clients with a rate,
+        the hours as in ``get_hours_by_period``.
+        """
+        from sqlalchemy import func
+
+        keys = [Client.default_hourly_rate, Client.currency_code]
+        query = db.session.query(*keys, func.sum(HUNDREDTHS)).join(TimeEntry, TimeEntry.client_id == Client.id)
+        query = query.filter(
+            TimeEntry.project_id.is_(None),
+            TimeEntry.user_id == user_id,
+            TimeEntry.end_time.isnot(None),
+            TimeEntry.duration_seconds > 0,
+            Client.default_hourly_rate > 0,
+        )
+        return [tuple(row) for row in query.group_by(*keys)]

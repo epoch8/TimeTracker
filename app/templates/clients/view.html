@@ -19,7 +19,7 @@
             data-api-url="{{ url_for('api_v1_clients.post_client_invoice_unbilled', client_id=client.id) }}"
             data-entries="{{ up.entry_count }}"
             data-hours="{{ '%.2f'|format(up.total_hours) }}"
-            data-estimate="{{ '%.2f'|format(up.estimated_total) }}"
+            data-estimate="{{ '%.2f'|format(up.estimated_total) if up.estimated_total is not none else '-' }}"
             data-currency="{{ up.currency }}"
             data-rate-warnings="{{ (up.rate_warnings or [])|join('. ') }}"
             data-redirect-template="{{ url_for('invoices.view_invoice', invoice_id=client.id) }}"

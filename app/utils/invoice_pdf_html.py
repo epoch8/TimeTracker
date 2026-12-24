@@ -29,6 +29,8 @@ from jinja2 import StrictUndefined, TemplateSyntaxError, Undefined, UndefinedErr
 from jinja2.sandbox import SandboxedEnvironment, SecurityError
 from markupsafe import Markup, escape
 
+from app.utils.invoice_currency import billed_expenses
+
 DEFAULT_DATE_FORMAT = "%d/%m/%Y"
 MAX_TEMPLATE_BYTES = 512 * 1024
 MAX_DATA_URI_BYTES = 1024 * 1024
@@ -75,6 +77,7 @@ TEMPLATE_VARIABLES = [
     ("discount", "Discount amount"),
     ("show_breakdown", "True if there is VAT or a discount"),
     ("total", "Total to pay"),
+    ("rate_lines", "Exchange rates the invoice was converted at: rate.text and rate.day (none if entered by hand)"),
     ("payment_purpose", "Invoice notes"),
     ("terms", "Invoice terms, else default terms from Settings"),
     ("money(x)", "16666.66 -> 16 666.66"),
@@ -199,7 +202,7 @@ def _line_items(invoice) -> List[SimpleNamespace]:
             )
         )
 
-    for expense in _as_list(getattr(invoice, "expenses", None)):
+    for expense in billed_expenses(invoice):
         parts = [getattr(expense, "title", "") or ""]
         if getattr(expense, "description", None):
             parts.append(str(expense.description))
@@ -320,6 +323,7 @@ def build_context(invoice, settings=None) -> Dict[str, Any]:
         "discount": discount,
         "show_breakdown": bool(tax_amount or discount),
         "total": total,
+        "rate_lines": getattr(invoice, "rate_lines", []),
         "payment_purpose": getattr(invoice, "notes", None) or "",
         "terms": terms,
         "money": format_amount,

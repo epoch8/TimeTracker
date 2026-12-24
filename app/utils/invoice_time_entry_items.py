@@ -38,10 +38,14 @@ def round_quantity(hours: Decimal) -> Decimal:
 
 @dataclass(frozen=True)
 class EntryRate:
-    """Hourly rate resolved for one time entry; ``found`` is False when no rate is configured."""
+    """Hourly rate resolved for one time entry; ``found`` is False when no rate is configured.
+
+    ``currency`` is the client's for the client's rate and the project's for the others, None when not filled in.
+    """
 
     rate: Decimal
     found: bool
+    currency: Optional[str] = None
 
 
 def resolve_entry_rate(entry: TimeEntry) -> EntryRate:
@@ -58,11 +62,14 @@ def resolve_entry_rate(entry: TimeEntry) -> EntryRate:
     if project is None:
         client = getattr(entry, "client", None)
         if client is not None and client.default_hourly_rate:
-            return EntryRate(rate=Decimal(str(client.default_hourly_rate)), found=True)
+            return EntryRate(Decimal(str(client.default_hourly_rate)), True, client.currency_code)
         return EntryRate(rate=Decimal("0"), found=False)
     on_date = entry.start_time.date() if getattr(entry, "start_time", None) else None
     rate, source = RateOverride.resolve_rate_with_source(project, user_id=entry.user_id, on_date=on_date)
-    return EntryRate(rate=Decimal(str(rate)), found=source is not None)
+    if source is None:
+        return EntryRate(rate=Decimal(str(rate)), found=False)
+    currency = project.client_obj.currency_code if source == "client" else project.effective_currency
+    return EntryRate(rate=Decimal(str(rate)), found=True, currency=currency)
 
 
 @dataclass

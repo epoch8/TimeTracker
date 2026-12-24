@@ -4,7 +4,17 @@ Schemas for client serialization and validation.
 
 from decimal import Decimal
 
-from marshmallow import Schema, fields, validate
+from marshmallow import Schema, ValidationError, fields, validate
+
+from app.utils.invoice_currency import clean_currency_code
+
+
+def validate_currency_code(value: str) -> None:
+    """Accept a known currency code; an empty one clears the currency."""
+    try:
+        clean_currency_code(value)
+    except ValueError as exc:
+        raise ValidationError("Must be a known code of three letters, for example USD.") from exc
 
 
 class ClientSchema(Schema):
@@ -17,6 +27,7 @@ class ClientSchema(Schema):
     phone = fields.Str(allow_none=True, validate=validate.Length(max=50))
     address = fields.Str(allow_none=True)
     default_hourly_rate = fields.Decimal(allow_none=True, places=2)
+    currency_code = fields.Str(allow_none=True, validate=validate_currency_code)
     status = fields.Str(validate=validate.OneOf(["active", "inactive", "archived"]))
     custom_fields = fields.Dict(allow_none=True)
     created_at = fields.DateTime(dump_only=True)
@@ -35,6 +46,7 @@ class ClientCreateSchema(Schema):
     phone = fields.Str(allow_none=True, validate=validate.Length(max=50))
     address = fields.Str(allow_none=True)
     default_hourly_rate = fields.Decimal(allow_none=True, places=2, validate=validate.Range(min=Decimal("0")))
+    currency_code = fields.Str(allow_none=True, validate=validate_currency_code)
     custom_fields = fields.Dict(allow_none=True)
 
 
@@ -47,5 +59,6 @@ class ClientUpdateSchema(Schema):
     phone = fields.Str(allow_none=True, validate=validate.Length(max=50))
     address = fields.Str(allow_none=True)
     default_hourly_rate = fields.Decimal(allow_none=True, places=2, validate=validate.Range(min=Decimal("0")))
+    currency_code = fields.Str(allow_none=True, validate=validate_currency_code)
     status = fields.Str(allow_none=True, validate=validate.OneOf(["active", "inactive", "archived"]))
     custom_fields = fields.Dict(allow_none=True)

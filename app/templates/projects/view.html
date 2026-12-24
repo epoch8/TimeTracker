@@ -2,6 +2,7 @@
 {% from "components/ui.html" import confirm_dialog, page_header %}
 
 {% block content %}
+{% set unit = ' ' ~ project.effective_currency if project.effective_currency else '' %}
 {% set breadcrumbs = [
     {'text': _('Projects'), 'url': url_for('projects.list_projects')},
     {'text': project.name}
@@ -168,7 +169,7 @@
                 </div>
                 <div>
                     <h3 class="text-sm font-medium text-text-muted-light dark:text-text-muted-dark">Billing</h3>
-                    <p>{{ 'Billable' if project.billable else 'Not Billable' }} {% if project.hourly_rate %}({{ "%.2f"|format(project.hourly_rate) }}/hr){% endif %}</p>
+                    <p>{{ 'Billable' if project.billable else 'Not Billable' }} {% if project.hourly_rate %}({{ "%.2f"|format(project.hourly_rate) }}{{ unit }}/hr){% endif %}</p>
                     {% if current_user.is_admin or has_any_permission('edit_projects', 'edit_all_projects', 'edit_own_projects') %}
                     <a href="{{ url_for('projects.list_rates', project_id=project.id) }}" class="text-sm text-primary hover:underline">{{ _('Manage rate overrides') }}</a>
                     {% endif %}
@@ -303,16 +304,16 @@
             <div class="grid grid-cols-2 gap-3">
                 <div class="bg-blue-50 dark:bg-blue-900/20 p-3 rounded-lg">
                     <div class="text-xs text-text-muted-light dark:text-text-muted-dark mb-1">{{ _('Total Budget') }}</div>
-                    <div class="text-lg font-bold text-blue-600 dark:text-blue-400">{{ budget_amt|format_currency }}</div>
+                    <div class="text-lg font-bold text-blue-600 dark:text-blue-400">{{ budget_amt|format_currency(project.effective_currency) }}</div>
                 </div>
                 <div class="bg-amber-50 dark:bg-amber-900/20 p-3 rounded-lg">
                     <div class="text-xs text-text-muted-light dark:text-text-muted-dark mb-1">{{ _('Consumed') }}</div>
-                    <div class="text-lg font-bold text-amber-600 dark:text-amber-400">{{ consumed_amount|format_currency }}</div>
+                    <div class="text-lg font-bold text-amber-600 dark:text-amber-400">{{ consumed_amount|format_currency(project.effective_currency) }}</div>
                 </div>
                 <div class="{% if remaining >= 0 %}bg-green-50 dark:bg-green-900/20{% else %}bg-red-50 dark:bg-red-900/20{% endif %} p-3 rounded-lg">
                     <div class="text-xs text-text-muted-light dark:text-text-muted-dark mb-1">{{ _('Remaining') }}</div>
                     <div class="text-lg font-bold {% if remaining >= 0 %}text-green-600 dark:text-green-400{% else %}text-red-600 dark:text-red-400{% endif %}">
-                        {{ (remaining|abs)|format_currency }}
+                        {{ (remaining|abs)|format_currency(project.effective_currency) }}
                         {% if remaining < 0 %}<span class="text-xs">{{ _('over') }}</span>{% endif %}
                     </div>
                 </div>
@@ -341,6 +342,7 @@
                     </div>
                 </div>
             </div>
+            {% if project.effective_currency %}{% with not_counted = project.budget_costs_not_counted %}{% include 'components/_amounts_not_counted.html' %}{% endwith %}{% endif %}
 
             <!-- Quick Action Button -->
             <div class="mt-4 pt-4 border-t border-border-light dark:border-border-dark">
@@ -369,17 +371,18 @@
             <div class="grid grid-cols-3 gap-3 mb-4">
                 <div class="bg-rose-50 dark:bg-rose-900/20 p-3 rounded-lg">
                     <div class="text-xs text-text-muted-light dark:text-text-muted-dark mb-1">{{ _('Total Costs') }}</div>
-                    <div class="text-lg font-bold text-rose-600 dark:text-rose-400">{{ project.total_costs|format_currency }}</div>
+                    <div class="text-lg font-bold text-rose-600 dark:text-rose-400">{{ project.total_costs|format_currency(project.effective_currency) }}</div>
                 </div>
                 <div class="bg-emerald-50 dark:bg-emerald-900/20 p-3 rounded-lg">
                     <div class="text-xs text-text-muted-light dark:text-text-muted-dark mb-1">{{ _('Billable Costs') }}</div>
-                    <div class="text-lg font-bold text-emerald-600 dark:text-emerald-400">{{ project.total_billable_costs|format_currency }}</div>
+                    <div class="text-lg font-bold text-emerald-600 dark:text-emerald-400">{{ project.total_billable_costs|format_currency(project.effective_currency) }}</div>
                 </div>
                 <div class="bg-sky-50 dark:bg-sky-900/20 p-3 rounded-lg">
                     <div class="text-xs text-text-muted-light dark:text-text-muted-dark mb-1">{{ _('Total Project Value') }}</div>
-                    <div class="text-lg font-bold text-sky-600 dark:text-sky-400">{{ project.total_project_value|format_currency }}</div>
+                    <div class="text-lg font-bold text-sky-600 dark:text-sky-400">{{ project.total_project_value|format_currency(project.effective_currency) }}</div>
                 </div>
             </div>
+            {% with not_counted = project.amounts_not_counted %}{% include 'components/_amounts_not_counted.html' %}{% endwith %}
 
             <ul class="divide-y divide-border-light dark:divide-border-dark mb-4">
                 {% for cost in recent_costs %}
@@ -397,7 +400,7 @@
                         </div>
                     </div>
                     <div class="flex items-center gap-2 shrink-0">
-                        <span class="text-sm font-semibold">{{ cost.amount|format_currency }}</span>
+                        <span class="text-sm font-semibold">{{ cost.amount|format_currency(cost.currency_code if project.effective_currency else none) }}</span>
                         <a href="{{ url_for('projects.edit_cost', project_id=project.id, cost_id=cost.id) }}"
                            class="text-primary hover:text-primary/80" title="{{ _('Edit') }}">
                             <i class="fas fa-edit"></i>

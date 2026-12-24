@@ -329,7 +329,8 @@ def get_budget_status(project_id: int, consumed_amount: Optional[float] = None) 
         - consumed_percentage: Percentage consumed
         - status: 'healthy', 'warning', 'critical', 'over_budget'
         - threshold_percent: Budget threshold setting
-        - costs_not_counted: Billable costs in other currencies, by currency code
+        - costs_not_counted: Billable costs and hours in other currencies, by currency code
+        - currency_code: Currency of the project or its client, None for the default one from the settings
     """
     project = Project.query.get(project_id)
     if not project or not project.budget_amount:
@@ -361,6 +362,7 @@ def get_budget_status(project_id: int, consumed_amount: Optional[float] = None) 
         "status": status,
         "threshold_percent": threshold_percent,
         "costs_not_counted": project.budget_costs_not_counted,
+        "currency_code": project.effective_currency,
         "project_name": project.name,
         "project_id": project_id,
     }

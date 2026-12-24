@@ -264,7 +264,8 @@ An amount divided by its hours is a rate. Once somebody has a rate of their own 
 Others who logged time on the project:
 
 - do not see its budget page, or its data, totals and alerts in `/api/budget/*` and `/api/v1/budget-alerts`;
-- see its hours in the project report and its Excel export, with the rate and the amount empty and left out of the totals;
+- see its hours in the project report, the unpaid hours report and their Excel exports, with the rate and the amount empty and left out of the totals;
+- see the potential revenue in Analytics and the estimated value on the main dashboard without the amounts of the project, and no average rate in Analytics;
 - do not see the estimated cost on the client's edit page;
 - find no rate and no amount in the rows of the payroll export that contain hours of the project;
 - find no rate and no budget of the project in the export of their own data, and the AI helper is not given its budget.

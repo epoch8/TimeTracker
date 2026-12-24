@@ -142,7 +142,8 @@
                 </div>
                 <div id="valueDashboardEstimated" class="hidden mb-4 rounded-tt border border-border-light dark:border-border-dark p-4">
                     <p class="text-sm font-medium text-text-light dark:text-text-dark">{{ _('Estimated value tracked') }} (<span id="valueDashboardCurrency"></span>)</p>
-                    <p class="text-xl font-semibold text-text-light dark:text-text-dark" id="valueDashboardEstimatedAmount"></p>
+                    <p class="text-xl font-semibold text-text-light dark:text-text-dark whitespace-pre-line" id="valueDashboardEstimatedAmount"></p>
+                    <p id="valueDashboardHiddenNote" class="hidden mt-1 text-xs text-text-muted-light dark:text-text-muted-dark">{{ _('Some amounts are not shown: you do not have access to the rates of those projects.') }}</p>
                 </div>
                 <p id="valueDashboardSupport" class="text-sm text-text-muted-light dark:text-text-muted-dark text-center sm:text-left"></p>
             </div>

@@ -335,6 +335,8 @@ class InvoiceCorrectionService:
         draft.reminder_policy_id = invoice.reminder_policy_id
         draft.hours_layout = invoice.hours_layout
         draft.line_template = invoice.line_template
+        # Its exchange rates too: the converted prices are copied as they are
+        draft.fx_rates = invoice.fx_rates
         draft.period_start = invoice.period_start
         draft.period_end = invoice.period_end
         # The same PDF template and version, so the reissue prints like the invoice it replaces

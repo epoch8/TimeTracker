@@ -13,6 +13,8 @@ import xml.etree.ElementTree as ET
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.utils.invoice_currency import billed_expenses, line_amount
+
 FATTURAPA_NS = "http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.2"
 FATTURAPA_VERSION_FPR = "FPR12"
 FATTURAPA_VERSION_FPA = "FPA12"
@@ -289,16 +291,13 @@ def _collect_lines(invoice: Any) -> List[Dict[str, Any]]:
     lines: List[Dict[str, Any]] = []
     try:
         for it in list(getattr(invoice, "items", []) or []):
-            line_total = getattr(it, "line_net", None)
-            if line_total is None:
-                line_total = getattr(it, "total_amount", 0) or 0
             quantity = getattr(it, "quantity", None)
             lines.append(
                 {
                     "description": _strip(getattr(it, "description", None)) or "Item",
                     "quantity": 1 if quantity is None else quantity,
                     "unit_price": getattr(it, "unit_price", 0) or 0,
-                    "line_total": line_total,
+                    "line_total": line_amount(it, getattr(invoice, "fx_rates", None)),
                     "line_tax_rate": getattr(it, "tax_rate", None),
                     "discount_percent": getattr(it, "discount_percent", None),
                     "discount_amount": getattr(it, "discount_amount", None),
@@ -307,9 +306,9 @@ def _collect_lines(invoice: Any) -> List[Dict[str, Any]]:
     except Exception:
         # Detached/lazy-load failures: fall through to expenses/goods/total fallback.
         pass
+    expenses = billed_expenses(invoice)
     try:
-        expenses_rel = getattr(invoice, "expenses", None)
-        for ex in list(expenses_rel) if expenses_rel is not None else []:
+        for ex in expenses:
             desc = _strip(getattr(ex, "title", None)) or "Expense"
             if getattr(ex, "vendor", None):
                 desc = f"{desc} ({ex.vendor})"
