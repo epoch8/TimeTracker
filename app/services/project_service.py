@@ -144,6 +144,37 @@ class ProjectService:
 
         return {"success": True, "message": "Project created successfully", "project": project}
 
+    def client_change_error(self, project: Project, client_id: Any) -> Optional[Dict[str, Any]]:
+        """
+        Why the project cannot get this client: work stays with the client it was made for.
+
+        Returns:
+            dict with 'success', 'message' and 'error' keys, or None when the client can be saved
+        """
+        invalid = {"success": False, "message": "Invalid client", "error": "invalid_client"}
+        try:
+            new_client_id = int(str(client_id))
+        except ValueError:
+            return invalid
+        if new_client_id == project.client_id:
+            return None
+        if not 0 < new_client_id < 2**31 or not self.client_repo.get_by_id(new_client_id):
+            return invalid
+
+        # With the row locked, a time entry or invoice that is saved first is counted by the check
+        self.project_repo.lock(project)
+        if project.has_client_work:
+            return {
+                "success": False,
+                "message": (
+                    "This project already has time entries, costs, purchase orders, invoices (recurring ones "
+                    "included), or comments or files shared with the client, so its client cannot be changed. "
+                    "Create a new project for the other client."
+                ),
+                "error": "client_change_blocked",
+            }
+        return None
+
     def update_project(self, project_id: int, user_id: int, **kwargs) -> Dict[str, Any]:
         """
         Update a project.
@@ -155,6 +186,12 @@ class ProjectService:
 
         if not project:
             return {"success": False, "message": "Project not found", "error": "not_found"}
+
+        if "client_id" in kwargs:
+            error = self.client_change_error(project, kwargs["client_id"])
+            if error:
+                return error
+            kwargs["client_id"] = int(kwargs["client_id"])
 
         # Enforce client non-billable → project cannot be billable
         if "billable" in kwargs or "client_id" in kwargs:

@@ -65,6 +65,8 @@ Move multiple tasks to a different project.
 **Behavior:**
 - Moves all selected tasks to the target project
 - Automatically updates related time entries to match the new project
+- Skips tasks with time tracked for a client other than the client of the target project (running timers and non-billable time included), because work stays with the client it was made for; the message names the first ten skipped tasks, and the other tasks are moved
+- If the database reports an error, no task is moved
 - Logs task activity for the project change
 - Users can only move tasks they created (unless they're admin)
 - Only active projects are shown in the dropdown

@@ -387,3 +387,10 @@ class TimeEntryRepository(BaseRepository[TimeEntry]):
             Client.default_hourly_rate > 0,
         )
         return [tuple(row) for row in query.group_by(*keys)]
+
+    def task_has_time_of_another_client(self, task_id: int, client_id: int) -> bool:
+        """Whether the task has a time entry on a project of a client other than ``client_id``"""
+        entries = self.model.query.join(Project, Project.id == TimeEntry.project_id).filter(
+            TimeEntry.task_id == task_id, Project.client_id != client_id
+        )
+        return bool(db.session.query(entries.exists()).scalar())

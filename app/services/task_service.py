@@ -6,8 +6,8 @@ from typing import Any, Dict, List, Optional, Sequence, Union
 
 from app import db
 from app.constants import TaskStatus, WebhookEvent
-from app.models import Task, TaskAssignee
-from app.repositories import ProjectRepository, TaskRepository
+from app.models import Project, Task, TaskAssignee
+from app.repositories import ProjectRepository, TaskRepository, TimeEntryRepository
 from app.utils.db import safe_commit
 from app.utils.event_bus import emit_event
 
@@ -83,6 +83,7 @@ class TaskService:
         """
         self.task_repo = TaskRepository()
         self.project_repo = ProjectRepository()
+        self.time_entry_repo = TimeEntryRepository()
 
     # Last-ditch fallback — only used if KanbanColumn lookup fails.
     # The real validation happens via KanbanColumn.get_valid_status_keys(project_id=...)
@@ -304,6 +305,16 @@ class TaskService:
             }
 
         return {"success": True, "message": "Task updated successfully", "task": task}
+
+    def has_time_of_another_client(self, task: Task, project: Project) -> bool:
+        """
+        Whether the task has time tracked for another client than the client of ``project``.
+
+        Moving a task takes its time entries along, and work stays with the client it was made for.
+        """
+        # With the row locked, a time entry or a move that is saved first is counted by the check
+        db.session.refresh(task, ["project_id"], with_for_update=True)
+        return self.time_entry_repo.task_has_time_of_another_client(task.id, project.client_id)
 
     def get_project_tasks(self, project_id: int, status: Optional[str] = None) -> List[Task]:
         """Get tasks for a project"""

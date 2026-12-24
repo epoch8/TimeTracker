@@ -18,6 +18,7 @@ from flask import (
 )
 from flask_babel import gettext as _
 from flask_login import current_user, login_required
+from sqlalchemy.exc import SQLAlchemyError
 
 import app as app_module
 from app import db
@@ -595,6 +596,23 @@ def edit_task(task_id):
         new_project = Project.query.filter_by(id=project_id, status="active").first()
         if not new_project:
             flash(_("Selected project does not exist or is inactive"), "error")
+            return render_template(
+                "tasks/edit.html",
+                task=task,
+                projects=projects,
+                users=users,
+                kanban_columns=KanbanColumn.get_columns_with_global_fallback(project_id=task.project_id),
+            )
+        from app.services import TaskService
+
+        if project_id != task.project_id and TaskService().has_time_of_another_client(task, new_project):
+            flash(
+                _(
+                    "This task has time tracked for another client, so it cannot be moved to this project. "
+                    "Create a new task in that project."
+                ),
+                "error",
+            )
             return render_template(
                 "tasks/edit.html",
                 task=task,
@@ -1491,6 +1509,8 @@ def bulk_assign_tasks():
 @login_required
 def bulk_move_project():
     """Move multiple tasks to a different project"""
+    from app.services import TaskService
+
     task_ids = request.form.getlist("task_ids[]")
     new_project_id = request.form.get("project_id", type=int)
 
@@ -1511,10 +1531,12 @@ def bulk_move_project():
     updated_count = 0
     skipped_count = 0
     invoiced_entries_left = 0
+    with_time = []
+    task_service = TaskService()
 
-    for task_id_str in task_ids:
+    # In the same order in every request, so that two of them do not wait for each other's tasks
+    for task_id in sorted({int(task_id_str) for task_id_str in task_ids if task_id_str.isdecimal()}):
         try:
-            task_id = int(task_id_str)
             task = Task.query.get(task_id)
 
             if not task:
@@ -1523,6 +1545,10 @@ def bulk_move_project():
             # Check permissions
             if not current_user.is_admin and task.created_by != current_user.id:
                 skipped_count += 1
+                continue
+
+            if task_service.has_time_of_another_client(task, new_project):
+                with_time.append(task.name)
                 continue
 
             # Update task project
@@ -1544,8 +1570,11 @@ def bulk_move_project():
 
             updated_count += 1
 
-        except Exception:
-            skipped_count += 1
+        except SQLAlchemyError:
+            db.session.rollback()
+            current_app.logger.exception("Database error while moving tasks to project %s", new_project_id)
+            flash(_("Could not move tasks due to a database error"), "error")
+            return redirect(url_for("tasks.list_tasks"))
 
     if updated_count > 0:
         if not safe_commit("bulk_move_project", {"count": updated_count, "project_id": new_project_id}):
@@ -1559,6 +1588,18 @@ def bulk_move_project():
 
     if skipped_count > 0:
         flash(f'Skipped {skipped_count} task{"s" if skipped_count != 1 else ""} (no permission)', "warning")
+    if with_time:
+        names = ", ".join(with_time[:10])
+        if len(with_time) > 10:
+            names = _("%(tasks)s and %(count)d more", tasks=names, count=len(with_time) - 10)
+        flash(
+            _(
+                "Skipped %(count)d task(s) with time tracked for another client: %(tasks)s",
+                count=len(with_time),
+                tasks=names,
+            ),
+            "warning",
+        )
     if invoiced_entries_left > 0:
         flash(
             _(

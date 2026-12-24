@@ -135,6 +135,34 @@ class Project(db.Model):
         return self.status == "archived"
 
     @property
+    def has_client_work(self) -> bool:
+        """Whether the project holds time, costs, invoices, or comments or files shared with its client.
+
+        Any such row counts, whatever its status: a paused recurring invoice still bills its own client, and a
+        purchase order becomes a billable cost when it is received.
+        """
+        from .comment import Comment
+        from .expense import Expense
+        from .extra_good import ExtraGood
+        from .invoice import Invoice
+        from .mileage import Mileage
+        from .per_diem import PerDiem
+        from .project_attachment import ProjectAttachment
+        from .project_cost import ProjectCost
+        from .purchase_order import PurchaseOrder
+        from .recurring_invoice import RecurringInvoice
+        from .recurring_project_cost import RecurringProjectCost
+        from .time_entry import TimeEntry
+
+        costs = (Expense, Mileage, PerDiem, ProjectCost, RecurringProjectCost, ExtraGood, PurchaseOrder)
+        used = [db.exists().where(m.project_id == self.id) for m in (TimeEntry, Invoice, RecurringInvoice, *costs)]
+        shared_comment = db.or_(Comment.is_internal.is_(False), Comment.is_client_comment.is_(True))
+        used.append(db.exists().where(Comment.project_id == self.id, shared_comment))
+        shared_file = ProjectAttachment.is_visible_to_client.is_(True)
+        used.append(db.exists().where(ProjectAttachment.project_id == self.id, shared_file))
+        return bool(db.session.query(db.or_(*used)).scalar())
+
+    @property
     def archived_by_user(self):
         """Get the user who archived this project"""
         if self.archived_by:

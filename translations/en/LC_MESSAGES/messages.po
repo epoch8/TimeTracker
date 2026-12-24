@@ -38556,6 +38556,28 @@ msgstr "It is not saved: the bank may still publish one for the day you asked fo
 msgid "Not in the chart"
 msgstr "Not in the chart"
 
+#: app/templates/projects/edit.html:36
+msgid "This project already has work, so its client cannot be changed."
+msgstr "This project already has work, so its client cannot be changed."
+
+#: app/services/project_service.py:161
+msgid "This project already has time entries, costs, purchase orders, invoices (recurring ones included), or comments or files shared with the client, so its client cannot be changed. Create a new project for the other client."
+msgstr "This project already has time entries, costs, purchase orders, invoices (recurring ones included), or comments or files shared with the client, so its client cannot be changed. Create a new project for the other client."
+
+#: app/routes/tasks.py:610
+msgid "This task has time tracked for another client, so it cannot be moved to this project. Create a new task in that project."
+msgstr "This task has time tracked for another client, so it cannot be moved to this project. Create a new task in that project."
+
+#: app/routes/tasks.py:1594
+#, python-format
+msgid "%(tasks)s and %(count)d more"
+msgstr "%(tasks)s and %(count)d more"
+
+#: app/routes/tasks.py:1596
+#, python-format
+msgid "Skipped %(count)d task(s) with time tracked for another client: %(tasks)s"
+msgstr "Skipped %(count)d task(s) with time tracked for another client: %(tasks)s"
+
 #: app/services/prepayment_service.py:222
 msgid "A client has prepaid money for this project, so it cannot be moved to another client."
 msgstr "A client has prepaid money for this project, so it cannot be moved to another client."
