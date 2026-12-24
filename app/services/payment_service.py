@@ -279,8 +279,13 @@ class PaymentService:
             emit_invoice_event(WebhookEvent.INVOICE_PAID.value, invoice, payment_id=payment.id)
             fire_invoice_paid_workflow(invoice, received_by)
 
+        from app.services.client_visibility import is_invoice_visible
+
+        # A part payment leaves a draft a draft: the client can't open it yet, so nothing goes out about it
+        tell_client = status == "completed" and is_invoice_visible(invoice, invoice.client_id)
+
         # Notify client about payment received
-        if invoice.client_id and status == "completed":
+        if tell_client:
             try:
                 from app.services.client_notification_service import ClientNotificationService
 
@@ -304,7 +309,7 @@ class PaymentService:
                 )
 
         # Send payment receipt email to client if configured and email is available
-        if status == "completed" and invoice.client_email:
+        if tell_client and invoice.client_email:
             try:
                 self._send_receipt_email(invoice, payment)
             except Exception as exc:

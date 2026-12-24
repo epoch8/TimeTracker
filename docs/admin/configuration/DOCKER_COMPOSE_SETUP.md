@@ -112,6 +112,8 @@ All environment variables can be provided via `.env` and are consumed by the `ap
 - OIDC_ADMIN_GROUP: Optional admin group name.
 - OIDC_ADMIN_EMAILS: Optional comma-separated admin emails.
 - OIDC_POST_LOGOUT_REDIRECT_URI: Optional RP-initiated logout return URI.
+- OIDC_STAFF_GROUPS: Optional comma-separated groups; when set, only their members can become new users through OIDC. Default: empty (no limit, or nobody while `OIDC_CLIENT_PORTAL_ENABLED` is on).
+- OIDC_CLIENT_PORTAL_ENABLED: Set to `true` to let people of your clients sign in to the client portal through OIDC, once they are given access. Default: `false`. See [OIDC Setup](OIDC_SETUP.md#clients-in-the-client-portal).
 
 ### Security hardening
 
@@ -138,6 +140,9 @@ All environment variables can be provided via `.env` and are consumed by the `ap
 - CSRF_COOKIE_NAME: Default: `XSRF-TOKEN`.
 - CSRF_COOKIE_DOMAIN: Optional cookie domain for subdomains (unset by default).
 - PERMANENT_SESSION_LIFETIME: Session lifetime seconds. Default: `86400`.
+- CLIENT_PORTAL_SESSION_MAX_HOURS: Hours after which a client signs in to the client portal again, even when active. `0` is no limit; anything but a whole number stops the start. Default: `0`.
+- CLIENT_PORTAL_DEFAULT_SECTIONS: Comma-separated sections of the client portal that are open for a client until they are chosen on its page, for example `invoices,notifications`. Names: `projects`, `invoices`, `time_entries`, `notifications`, `approvals`, `messages`, `issues`, `prepayment`, `quotes`, `documents`, `reports`, `activity`. An unknown name stops the start. Default: empty (all sections).
+- CLIENT_PORTAL_DEFAULT_TIME_DETAIL: Hours that a client sees until fewer are chosen on its page, also a client saved with "All tracked time": `summary` (by month and project) or `detailed` (every entry), both only from issued invoices. Any other value stops the start. Default: empty (all tracked time).
 
 ### File uploads and backups
 - MAX_CONTENT_LENGTH: Max upload size in bytes. Default: `16777216` (16MB).

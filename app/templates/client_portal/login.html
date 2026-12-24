@@ -49,7 +49,8 @@
                     <span class="text-xl font-bold text-primary">{{ _('Client Portal') }}</span>
                 </div>
                 <h2 class="text-2xl font-bold tracking-tight">{{ _('Sign in to Client Portal') }}</h2>
-                <p class="mt-2 text-sm text-text-muted-light dark:text-text-muted-dark">{{ _('Enter your portal credentials to access your projects and invoices') }}</p>
+                <p class="mt-2 text-sm text-text-muted-light dark:text-text-muted-dark">{% if passwords_allowed %}{{ _('Enter your portal credentials to access your projects and invoices') }}{% else %}{{ _('Use single sign-on to see your projects and invoices') }}{% endif %}</p>
+                {% if passwords_allowed %}
                 <form class="mt-6" method="POST" action="{{ url_for('client_portal.login') }}">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     {% if request.args.get('next') %}
@@ -70,10 +71,19 @@
 
                     <button type="submit" class="btn btn-primary w-full mt-6">{{ _('Sign in') }}</button>
                 </form>
+                {% endif %}
+                {% if sso_url %}
+                <a href="{{ sso_url }}" class="btn {{ 'btn-secondary mt-3' if passwords_allowed else 'btn-primary mt-6' }} w-full">
+                    <i class="fa-solid fa-right-to-bracket" aria-hidden="true"></i>
+                    {{ _('Single Sign-On') }}
+                </a>
+                {% endif %}
+                {% if passwords_allowed %}
                 <p class="mt-6 text-sm text-center text-text-muted-light dark:text-text-muted-dark">
                     {{ _('If you have a TimeTracker user account with portal access,') }}
                     <a href="{{ url_for('auth.login') }}" class="text-primary hover:underline font-medium">{{ _('log in here instead') }}</a>.
                 </p>
+                {% endif %}
             </div>
         </div>
     </div>

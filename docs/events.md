@@ -14,11 +14,13 @@ Events follow the pattern `resource.action`:
 User successfully logs in
 
 **Properties:**
-- `user_id` (string): User ID
-- `auth_method` (string): Authentication method used ("local" or "oidc")
+- `user_id` (string): User ID, not for a client in the client portal
+- `client_id` (string): Client ID, only for a client in the client portal
+- `auth_method` (string): Authentication method used ("local" or "oidc"; "client_portal" or "client_portal_oidc" for a client)
+- `subject` (string): ID of the person at the provider, only with "client_portal_oidc"
 - `timestamp` (datetime): When the login occurred
 
-**Triggered:** On successful login via local or OIDC authentication
+**Triggered:** On successful login via local or OIDC authentication, also of a client to the client portal
 
 ### `auth.logout`
 User logs out
@@ -33,7 +35,7 @@ User logs out
 Failed login attempt
 
 **Properties:**
-- `username` (string): Attempted username
+- `username` (string): Attempted username; not there for a refused single sign-on (`reason` is `sso_refused`)
 - `auth_method` (string): Authentication method attempted
 - `reason` (string): Failure reason
 - `timestamp` (datetime): When the attempt occurred
@@ -332,6 +334,48 @@ Client information is updated
 
 **Triggered:** When client details are modified
 
+### `client.portal_access_given`
+A person who signed in through OIDC gets access to the portal of a client
+
+**Properties:**
+- `user_id` (string): User who gave the access
+- `client_id` (string): Client ID
+- `person_id` (string): Internal ID of the person. The name and the email are not in the event
+- `timestamp` (datetime): When the access was given
+
+**Triggered:** When **Give access** is pressed on the page **Waiting for access**
+
+### `client.portal_access_removed`
+A person loses access to the portal of a client
+
+**Properties:**
+- `user_id` (string): User who removed the person
+- `client_id` (string): Client ID
+- `person_id` (string): Internal ID of the person
+- `timestamp` (datetime): Removal timestamp
+
+**Triggered:** When a person is removed on the client page
+
+### `client.portal_access_dismissed`
+A person is taken off the list of those who wait for access
+
+**Properties:**
+- `user_id` (string): User who dismissed the request
+- `person_id` (string): Internal ID of the person
+- `timestamp` (datetime): When the request was dismissed
+
+**Triggered:** When **Dismiss** is pressed on the page **Waiting for access**
+
+### `client.portal_sessions_ended`
+Everybody is signed out of the portal of a client
+
+**Properties:**
+- `user_id` (string): User who ended the sessions
+- `client_id` (string): Client ID
+- `timestamp` (datetime): When the sessions ended
+
+**Triggered:** When **End all portal sessions** is pressed for the client. Sessions that end because the portal is closed or its password changes send no event
+
 ## Admin Events
 
 ### `admin.user_created`
@@ -442,7 +486,8 @@ When adding new events:
 Maintain a changelog of event schema changes:
 
 ### 2026-12-24
-- Added the prepayment events
+- Added the prepayment events and the client portal events
+- `auth.login`: added `client_id`, `subject` and the methods of the client portal
 
 ### 2025-10-20
 - Initial event schema documentation

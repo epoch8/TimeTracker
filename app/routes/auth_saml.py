@@ -7,12 +7,12 @@ from __future__ import annotations
 
 from flask import Blueprint, current_app, flash, redirect, request, session, url_for
 from flask_babel import gettext as _
-from flask_login import login_user
 
 from app import csrf
 from app.config import Config
 from app.services.external_identity_service import provision_external_user
 from app.utils.auth_method import auth_includes_saml
+from app.utils.client_portal_session import sign_in_user
 
 auth_saml_bp = Blueprint("auth_saml", __name__)
 
@@ -196,7 +196,7 @@ def saml_acs():
     if provision.created:
         flash(_("Welcome! Your account has been created."), "success")
 
-    login_user(user, remember=True)
+    sign_in_user(user)
     session["auth_provider"] = "saml"
     return redirect(url_for("main.dashboard"))
 

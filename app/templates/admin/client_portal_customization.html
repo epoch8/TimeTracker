@@ -87,24 +87,10 @@
 
         <section>
             <h2 class="text-lg font-semibold mb-4">{{ _('Portal Sections') }}</h2>
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label class="flex items-center gap-2">
-                    <input type="checkbox" name="show_projects" class="form-checkbox" {% if customization.show_projects %}checked{% endif %}>
-                    <span>{{ _('Show Projects') }}</span>
-                </label>
-                <label class="flex items-center gap-2">
-                    <input type="checkbox" name="show_invoices" class="form-checkbox" {% if customization.show_invoices %}checked{% endif %}>
-                    <span>{{ _('Show Invoices') }}</span>
-                </label>
-                <label class="flex items-center gap-2">
-                    <input type="checkbox" name="show_time_entries" class="form-checkbox" {% if customization.show_time_entries %}checked{% endif %}>
-                    <span>{{ _('Show Time Entries') }}</span>
-                </label>
-                <label class="flex items-center gap-2">
-                    <input type="checkbox" name="show_quotes" class="form-checkbox" {% if customization.show_quotes %}checked{% endif %}>
-                    <span>{{ _('Show Quotes') }}</span>
-                </label>
-            </div>
+            <p class="text-sm text-text-muted-light dark:text-text-muted-dark">
+                {{ _('What the client sees is chosen on the client page.') }}
+                <a href="{{ url_for('clients.edit_client', client_id=client.id) }}" class="text-primary hover:underline">{{ _('Edit Client') }}</a>
+            </p>
         </section>
 
         <section>

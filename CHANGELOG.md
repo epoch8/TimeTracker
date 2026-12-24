@@ -35,6 +35,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Correcting invoices paid from a prepayment, and overpayments** — An invoice that is paid in full from the client's prepayment can be cancelled, or cancelled and reissued, like an unpaid one: the money goes back by itself, and the new draft is paid from the prepayment again. It stays as it is when the client paid a part of it, when it has a credit note, or when a later invoice was paid from the same prepayment. When a client pays more than is owed, **Record the extra as a prepayment** in the payment form records what the invoice needs as the payment and the rest as a prepayment (`manage_payments`).
 
+- **One switch for the client portal** — **Enable Client Portal** on the client page (**Edit Client**) opens and closes the portal for everybody: for the login of the client and for users with portal access. The portal also opens without a portal username and password, for clients that enter it with a user account.
+  - The update enables the closed portals of active clients that have an active user with portal access, and the migration log lists them. The client's own login stays off there until you set a portal password. Close the portals that nobody should use.
+  - API tokens bound to a client without a working portal login are switched off; create new ones if needed.
+  - Giving a user portal access does not open a closed portal: the form reminds you to open it on the client page.
+  - Closing the portal keeps the username and removes the password. A portal password set on the client page needs at least 8 characters.
+  - The client page and the user form refuse a name already used by a user account or by another portal, in any letter case. If there is such a pair, rename one of the two before you save the client; closing the portal always works.
+
+- **Ending client portal sessions** — Changing the portal password, closing the portal or making the client inactive signs out everybody who has this portal open, and links to set a password sent earlier stop working. The same happens when a portal-only user of the client changes their own password; that browser stays signed in. The button **End all portal sessions** on the client page does it at any time.
+  - After the update clients and portal-only users sign in to the portal once more. Sessions of staff users are not affected.
+  - Portal-only users get no "remember me" cookie: like clients, they stay signed in while they use the portal at least once a day (`PERMANENT_SESSION_LIFETIME`).
+  - `CLIENT_PORTAL_SESSION_MAX_HOURS` optionally limits how long a client stays signed in (default: no limit). It is passed on by the Docker Compose files.
+
+- **Choose what a client sees in the portal** — The client page has a tick for each section of the client portal and one list for the hours. A closed section is not in the menu, its links do not open, it sends no notifications, and nothing of it shows on the other pages, in the report and its CSV, in the activity feed or in the portal API. The audit log shows who changed the choice.
+  - Hours: all tracked time (the default), only in invoices, a summary of the billed hours by month and project, or every billed entry with names and comments. Billed hours are those on the lines of the issued invoices of this client, without the hours covered by its prepaid plan; with them the portal shows no hourly rates, estimates or budgets. Hours name their project even while the section Projects is closed.
+  - `CLIENT_PORTAL_DEFAULT_SECTIONS` and `CLIENT_PORTAL_DEFAULT_TIME_DETAIL` set what clients see until it is chosen for them. Without them every section is open and all tracked time is shown.
+  - Sections are chosen on the client page only, and the portal customization page links to it. A section switched off there through its JSON request is closed after the update.
+  - With issue reporting off, its pages answer 404. The list of all tracked time has no "Description" column.
+  - Going back to the previous version shows every section and all tracked time again; the downgrade logs the clients for whom something was closed.
+
+- **Single sign-on for the client portal** — People of your clients can sign in to the portal with your OIDC provider. Set `OIDC_CLIENT_PORTAL_ENABLED=true`: whoever signs in for the first time gets no access and appears under **Clients → Waiting for access**, where you choose the client and press **Give access**. From the next sign-in the person sees the portal of this client, without a user account. Off by default, and nothing changes without the setting.
+  - The client page lists the people who can sign in. Removing one closes the portal for this person at once, and the others stay signed in.
+  - `OIDC_STAFF_GROUPS` names the groups of your staff: only their members can become new users through OIDC, also when registration is open. It works without the client portal too. Everybody else sees "Your access is not set up yet", except those whose user account was already used with OIDC.
+  - With `AUTH_METHOD=oidc` portal passwords are not accepted once the setting is on; with `both` clients can use either.
+  - A link to a page of the portal, for example to an invoice, opens that page after the sign-in, with a password too.
+
+- **Prepayment in the client portal** — A new section shows clients the money they paid in advance, the invoices paid from it and what is left, separately for each currency. An invoice paid only from it says **Paid from prepayment**.
+  - The section is open by default. With the Prepayments module on, a client with an open portal and a recorded prepayment sees it after the update, also when its sections were chosen before: close it on the client page, or leave `prepayment` out of `CLIENT_PORTAL_DEFAULT_SECTIONS`.
+  - The client sees the reference of the money received, for example the number of the bank transfer, but no internal notes, drafts or estimates.
+
 ### Fixed
 
 - **Budget used now includes project costs** — The budget used on the project list, project page, budget pages and budget alerts counted hours only, although the burn rate next to it and the docs include project costs. A EUR 10,000 project with EUR 6,000 of time and a EUR 5,000 subcontractor showed 60% used and raised no alert; it now shows 110%. Billable costs in the default currency count; costs in other currencies are listed on the project's budget page instead of being added, also in the burn rate and cost trend.
@@ -77,7 +106,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A draft changed while it is issued** — **Mark as issued** on the page of a draft did not wait for a line changed just before, and that change could still be saved on the issued invoice. It now waits for the line, and a change that comes too late is refused.
 - **Recurring invoice whose email failed** — It was counted as sent; the failure is now written to the log.
 - **Bulk status change of invoices** — It is saved invoice by invoice and names the invoices that failed.
+- **Client portal shows only issued invoices** — The portal and its API show invoices with the status issued, sent, overdue or paid, and count only these in the totals. Drafts and cancelled invoices are not listed, and their pages, PDF and payment links answer 404. Notifications about an invoice that is not shown are neither listed nor counted. To let a client review a draft, send the PDF.
+- **Client is told about an invoice when it is issued** — The "New Invoice" notification goes out once for every invoice, when the draft is issued, with its final number and amount. A notification that the client already has about a draft is updated at the issue and marked unread. A part payment recorded on a draft sends the client no payment notification, survey or receipt.
+- **Client is told about a quote once** — The client gets one "New Quote" notification, with the saved total, once the quote is visible in the portal. Later changes of the quote, and files attached to a hidden one, send nothing.
+- **Client portal totals count everything** — The dashboard, the project list and the report of the client portal count all invoices and time entries, and the lists of invoices and time entries have pages of 50 rows. Budgets and hourly rates in the portal carry the currency of the project.
+- **Invoice page of the client portal lists goods and expenses** — They were part of the subtotal but had no line, so an invoice with 1,970 of work and an expense of 110 showed lines of 1,970 and a subtotal of 2,080.
+- **Client portal menu fits the window** — Logout is always visible, and the sections that do not fit in the row are under **More**, among them Approvals, Messages and Issues. Below a width of 1280 pixels the menu opens with the button.
+- **Client with a portal customization can be deleted** — A client can be deleted also after somebody opened its portal customization page.
 - **Work stays with the client it was made for** — The client of a project cannot be changed once the project has time, costs, purchase orders, invoices, or comments or files shared with the client: Edit Project says why, and `PUT`/`PATCH /api/v1/projects/<id>` returns 409 `client_change_blocked`. Create a new project for the other client. A task with time tracked for one client cannot be moved to a project of another either; a bulk move names and skips such tasks and moves the rest.
+- **Quote total after editing lines** — Saving a quote with a line removed or added stored the total of the lines from before the save. A quote with lines of EUR 100 and EUR 50, where the 50 was removed and 900 added, kept a total of EUR 150.00; it is now EUR 1,000.00.
 - **Workflow rules follow the permissions of their owner** — The actions of a rule on projects, tasks and time now need the same access as on the project and task pages, and the execution history says why an action was refused. "Update project" accepts a fixed list of project fields, "Send email" only the email templates, rules of deactivated users no longer run, and an invoice event that is not tied to a user runs only the rules of admins and of the invoice's creator. "Create task", which always failed, now works.
 
 ### Changed

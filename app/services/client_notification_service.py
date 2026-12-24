@@ -8,10 +8,15 @@ import re
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from sqlalchemy import or_
+
 from app import db
 from app.models import Client, Contact
 from app.models.client_notification import ClientNotification, ClientNotificationPreferences, NotificationType
+from app.services.client_portal_people_service import emit_to_portal
+from app.services.client_visibility import is_notice_visible, portal_sections, visible_invoices, visible_notifications
 from app.utils.email import send_template_email
+from app.utils.timezone import now_in_app_timezone
 
 logger = logging.getLogger(__name__)
 
@@ -29,8 +34,11 @@ class ClientNotificationService:
         link_text: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
         send_email: bool = True,
-    ) -> ClientNotification:
-        """Create a notification for a client"""
+    ) -> Optional[ClientNotification]:
+        """Create a notification for a client; None when it is about a section that is closed for the client"""
+        client = db.session.get(Client, client_id)
+        if client is None or not is_notice_visible(client, notification_type):
+            return None
         notification = ClientNotification(
             client_id=client_id,
             type=notification_type,
@@ -42,12 +50,30 @@ class ClientNotificationService:
         )
         db.session.add(notification)
         db.session.commit()
+        self._deliver(notification, send_email)
+        return notification
+
+    def _deliver(self, notification: ClientNotification, send_email: bool = True) -> None:
+        """Show a saved notification in the open portal and send it by email"""
+        client = db.session.get(Client, notification.client_id)
+        if client.portal_open and "notifications" in portal_sections(client):
+            self._show_live(notification)
+
+        # Send email if enabled
+        if send_email:
+            try:
+                self._send_email_notification(notification)
+            except Exception as e:
+                logger.error(f"Failed to send email notification: {e}", exc_info=True)
+
+    def _show_live(self, notification: ClientNotification) -> None:
+        """Show a notification in the pages of the portal that are open now"""
+        client_id = notification.client_id
 
         # Real-time: emit to client portal room
         try:
-            from app import socketio
-
-            socketio.emit(
+            emit_to_portal(
+                client_id,
                 "client_notification",
                 {
                     "id": notification.id,
@@ -57,9 +83,9 @@ class ClientNotificationService:
                     "link_url": notification.link_url,
                     "link_text": notification.link_text,
                 },
-                room=f"client_portal_{client_id}",
             )
-            socketio.emit(
+            emit_to_portal(
+                client_id,
                 "portal_refresh",
                 {
                     "title": notification.title,
@@ -76,43 +102,66 @@ class ClientNotificationService:
                         "project_milestone",
                     },
                 },
-                room=f"client_portal_{client_id}",
             )
         except Exception as e:
             logger.debug("SocketIO emit for client notification skipped: %s", e)
 
-        # Send email if enabled
-        if send_email:
-            try:
-                self._send_email_notification(notification)
-            except Exception as e:
-                logger.error(f"Failed to send email notification: {e}", exc_info=True)
+    def notify_invoice_created(self, invoice_id: int, client_id: int):
+        """Notify client about an issued invoice, once per invoice.
 
+        A notification that the client already has about the draft is renewed with the final number and amount
+        instead of adding a second one. The key "issued" in the metadata marks a notification sent at the issue.
+        """
+        try:
+            notification = self._save_invoice_notification(invoice_id, client_id)
+            db.session.commit()  # on every path: it also gives the lock of the invoice back
+        except Exception:
+            db.session.rollback()
+            raise
+        if notification is not None:
+            self._deliver(notification)
         return notification
 
-    def notify_invoice_created(self, invoice_id: int, client_id: int):
-        """Notify client about new invoice"""
+    def _save_invoice_notification(self, invoice_id: int, client_id: int) -> Optional[ClientNotification]:
+        """The new or renewed notification, not committed; None when there is nothing to tell"""
         from app.models import Invoice
 
-        invoice = Invoice.query.get(invoice_id)
-        if not invoice:
-            return
-        from app.utils.billing_entities import notify_on_issue
+        client = db.session.get(Client, client_id)
+        if client is None or not is_notice_visible(client, NotificationType.INVOICE_CREATED.value):
+            return None
 
-        if notify_on_issue(invoice):
-            # A draft of our legal entity: the client is told when it is issued, with its number
-            return
+        # Two requests may issue the same draft: the second waits here and then finds the notification of the
+        # first. Only the id is selected, because PostgreSQL can't lock the outer join of the invoice's template.
+        locked = visible_invoices(client_id).filter(Invoice.id == invoice_id).with_entities(Invoice.id)
+        if locked.with_for_update().first() is None:
+            # A draft: the client is told when it is issued (see billing_entities.send_issue_notifications)
+            return None
+        invoice = db.session.get(Invoice, invoice_id, populate_existing=True)
 
-        notification = self.create_notification(
-            client_id=client_id,
-            notification_type=NotificationType.INVOICE_CREATED.value,
-            title=f"New Invoice: {invoice.display_number}",
-            message=f"A new invoice has been created for {invoice.total_amount} {invoice.currency_code}.",
-            link_url=f"/client-portal/invoices/{invoice_id}",
-            link_text="View Invoice",
-            metadata={"invoice_id": invoice_id},
+        link_url = f"/client-portal/invoices/{invoice_id}"
+        told = (
+            ClientNotification.query.filter_by(client_id=client_id, type=NotificationType.INVOICE_CREATED.value)
+            .filter(
+                or_(
+                    ClientNotification.link_url == link_url,
+                    ClientNotification.extra_data["invoice_id"].as_string() == str(invoice_id),
+                )
+            )
+            .order_by(ClientNotification.id.desc())
+            .first()
         )
-        return notification
+        if told is None:
+            told = ClientNotification(client_id=client_id, type=NotificationType.INVOICE_CREATED.value)
+        elif (told.extra_data or {}).get("issued"):
+            return None
+
+        told.title = f"New Invoice: {invoice.display_number}"
+        told.message = f"A new invoice has been created for {invoice.total_amount} {invoice.currency_code}."
+        told.link_url, told.link_text = link_url, "View Invoice"
+        told.extra_data = {"invoice_id": invoice_id, "issued": True}
+        told.is_read, told.read_at, told.created_at = False, None, now_in_app_timezone()
+        db.session.add(told)
+        return told
 
     def notify_invoice_paid(self, invoice_id: int, client_id: int, amount: float):
         """Notify client about invoice payment"""
@@ -172,11 +221,17 @@ class ClientNotificationService:
         return notification
 
     def notify_quote_available(self, quote_id: int, client_id: int):
-        """Notify client about new quote"""
+        """Notify client about a quote it can open, once per quote"""
         from app.models import Quote
 
         quote = Quote.query.get(quote_id)
-        if not quote:
+        if not quote or not quote.visible_to_client:
+            return
+        link_url = f"/client-portal/quotes/{quote_id}"
+        already_notified = ClientNotification.query.filter_by(
+            client_id=client_id, type=NotificationType.QUOTE_AVAILABLE.value, link_url=link_url
+        ).first()
+        if already_notified:
             return
 
         notification = self.create_notification(
@@ -184,7 +239,7 @@ class ClientNotificationService:
             notification_type=NotificationType.QUOTE_AVAILABLE.value,
             title=f"New Quote: {quote.quote_number}",
             message=f"A new quote has been created for {quote.total_amount} {quote.currency_code}.",
-            link_url=f"/client-portal/quotes/{quote_id}",
+            link_url=link_url,
             link_text="View Quote",
             metadata={"quote_id": quote_id},
         )
@@ -283,7 +338,7 @@ class ClientNotificationService:
 
     def mark_as_read(self, notification_id: int, client_id: int) -> bool:
         """Mark a notification as read"""
-        notification = ClientNotification.query.filter_by(id=notification_id, client_id=client_id).first()
+        notification = visible_notifications(client_id).filter_by(id=notification_id).first()
         if not notification:
             return False
 
@@ -292,19 +347,21 @@ class ClientNotificationService:
 
     def mark_all_as_read(self, client_id: int) -> int:
         """Mark all notifications as read for a client"""
-        count = ClientNotification.query.filter_by(client_id=client_id, is_read=False).update(
-            {"is_read": True, "read_at": datetime.utcnow()}
+        count = (
+            visible_notifications(client_id)
+            .filter_by(is_read=False)
+            .update({"is_read": True, "read_at": datetime.utcnow()})
         )
         db.session.commit()
         return count
 
     def get_unread_count(self, client_id: int) -> int:
         """Get unread notification count"""
-        return ClientNotification.get_unread_count(client_id)
+        return visible_notifications(client_id).filter_by(is_read=False).count()
 
     def get_notifications(self, client_id: int, limit: int = 50, unread_only: bool = False) -> List[ClientNotification]:
         """Get notifications for a client"""
-        query = ClientNotification.query.filter_by(client_id=client_id)
+        query = visible_notifications(client_id)
         if unread_only:
             query = query.filter_by(is_read=False)
         return query.order_by(ClientNotification.created_at.desc()).limit(limit).all()

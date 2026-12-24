@@ -97,6 +97,17 @@ _ci_security_tests=(
   tests/test_workflow_owner_permissions.py::test_update_project_refuses_other_fields_and_invalid_values
   tests/test_services/test_exchange_rates.py::test_only_administrators_open_the_page
   tests/test_checkout_webhook.py::TestWithCsrfProtection::test_stripe_message_is_accepted_by_its_signature
+  tests/isolation/test_portal_switch.py::test_closed_portal_shows_nothing
+  tests/isolation/test_portal_switch.py::test_failed_access_check_keeps_the_portal_closed
+  tests/isolation/test_portal_sessions.py::test_reopen_needs_new_login
+  tests/isolation/test_portal_sections.py::test_closed_section_is_closed_everywhere
+  tests/isolation/test_portal_sections.py::test_route_missing_in_the_map_is_refused
+  tests/isolation/test_portal_people.py::test_person_waits_and_then_opens_only_own_portal
+  tests/isolation/test_portal_people.py::test_first_sign_in_of_staff_needs_the_group
+  tests/isolation/test_portal_prepayment.py::test_nothing_internal_is_on_any_page
+  tests/isolation/test_portal_crawl.py::test_portal_shows_one_client
+  tests/isolation/test_portal_crawl.py::test_api_token_serves_one_client
+  tests/isolation/test_portal_time_detail.py::test_feed_tells_no_more_than_the_pages
 )
 
 ci_security_pytest() {

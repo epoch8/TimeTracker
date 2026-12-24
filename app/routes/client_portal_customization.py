@@ -22,6 +22,7 @@ from PIL import Image
 from werkzeug.utils import secure_filename
 
 from app import db
+from app.constants import CLIENT_PORTAL_SECTIONS
 from app.models import Client
 from app.models.client_portal_customization import ClientPortalCustomization
 
@@ -89,10 +90,11 @@ def update_customization(client_id):
     customization.portal_title = data.get("portal_title") or None
     customization.portal_description = data.get("portal_description") or None
     customization.welcome_message = data.get("welcome_message") or None
-    customization.show_projects = bool(data.get("show_projects", True))
-    customization.show_invoices = bool(data.get("show_invoices", True))
-    customization.show_time_entries = bool(data.get("show_time_entries", True))
-    customization.show_quotes = bool(data.get("show_quotes", True))
+    # The page has no sections, they are on the client page: a missing one stays as it is
+    for name in CLIENT_PORTAL_SECTIONS:
+        if request.is_json and f"show_{name}" in data:
+            choice = data[f"show_{name}"]
+            setattr(customization, f"show_{name}", None if choice is None else choice is True)
     customization.logo_url = data.get("logo_url") or None
 
     # Handle logo upload

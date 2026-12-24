@@ -1,6 +1,8 @@
 import os
 from datetime import timedelta
 
+from app.constants import CLIENT_PORTAL_SECTIONS, CLIENT_PORTAL_TIME_DETAILS
+
 
 def normalize_database_url(url: str | None) -> str | None:
     """Rewrite bare postgresql:// to postgresql+psycopg2:// for SQLAlchemy 2.1+.
@@ -14,6 +16,39 @@ def normalize_database_url(url: str | None) -> str | None:
     if url.startswith("postgresql://"):
         return "postgresql+psycopg2://" + url[len("postgresql://") :]
     return url
+
+
+def portal_session_max_hours() -> int:
+    """CLIENT_PORTAL_SESSION_MAX_HOURS; empty or 0 is no limit. A typo stops the start instead of removing the limit."""
+    raw = os.getenv("CLIENT_PORTAL_SESSION_MAX_HOURS", "").strip() or "0"
+    if not raw.isdecimal():
+        raise ValueError(f"CLIENT_PORTAL_SESSION_MAX_HOURS must be a whole number of hours, not {raw!r}")
+    return int(raw)
+
+
+def portal_default_sections() -> tuple | None:
+    """CLIENT_PORTAL_DEFAULT_SECTIONS; empty is all sections. A typo stops the start instead of closing something."""
+    raw = os.getenv("CLIENT_PORTAL_DEFAULT_SECTIONS", "")
+    names = tuple(name.strip().lower() for name in raw.split(",") if name.strip())
+    if raw.strip() and not names:
+        raise ValueError(f"CLIENT_PORTAL_DEFAULT_SECTIONS names no section: {raw!r}. Leave it empty to open them all")
+    unknown = [name for name in names if name not in CLIENT_PORTAL_SECTIONS]
+    if unknown:
+        raise ValueError(
+            f"CLIENT_PORTAL_DEFAULT_SECTIONS has unknown sections: {', '.join(unknown)}. "
+            f"Known: {', '.join(CLIENT_PORTAL_SECTIONS)}"
+        )
+    return names or None
+
+
+def portal_default_time_detail() -> str | None:
+    """CLIENT_PORTAL_DEFAULT_TIME_DETAIL; empty is all tracked time. A typo stops the start instead of showing it."""
+    detail = os.getenv("CLIENT_PORTAL_DEFAULT_TIME_DETAIL", "").strip().lower()
+    if detail and detail not in CLIENT_PORTAL_TIME_DETAILS:
+        raise ValueError(
+            f"CLIENT_PORTAL_DEFAULT_TIME_DETAIL must be {' or '.join(CLIENT_PORTAL_TIME_DETAILS)}, not {detail!r}"
+        )
+    return detail or None
 
 
 class Config:
@@ -149,6 +184,10 @@ class Config:
     OIDC_ADMIN_GROUP = os.getenv("OIDC_ADMIN_GROUP")  # optional
     OIDC_ADMIN_EMAILS = [e.strip().lower() for e in os.getenv("OIDC_ADMIN_EMAILS", "").split(",") if e.strip()]
     OIDC_POST_LOGOUT_REDIRECT_URI = os.getenv("OIDC_POST_LOGOUT_REDIRECT_URI")
+    # Clients sign in to the client portal through OIDC, once somebody has given them access
+    OIDC_CLIENT_PORTAL_ENABLED = os.getenv("OIDC_CLIENT_PORTAL_ENABLED", "false").strip().lower() == "true"
+    # When set, only members of these groups can become new users through OIDC (comma-separated)
+    OIDC_STAFF_GROUPS = [g.strip() for g in os.getenv("OIDC_STAFF_GROUPS", "").split(",") if g.strip()]
 
     # OIDC group -> RBAC Role name mapping (JSON object).
     # Example:
@@ -307,6 +346,12 @@ class Config:
     PERF_LOG_SLOW_REQUESTS_MS = int(os.getenv("PERF_LOG_SLOW_REQUESTS_MS", "0"))
     # When true, track DB query count per request and include in slow-request logs
     PERF_QUERY_PROFILE = os.getenv("PERF_QUERY_PROFILE", "false").lower() == "true"
+
+    # Hours after which a client has to sign in to the portal again, however active the session is
+    CLIENT_PORTAL_SESSION_MAX_HOURS = portal_session_max_hours()
+    # What a client sees in the portal until somebody chooses it on the client page. None: everything
+    CLIENT_PORTAL_DEFAULT_SECTIONS = portal_default_sections()
+    CLIENT_PORTAL_DEFAULT_TIME_DETAIL = portal_default_time_detail()
 
     # Rate limiting
     # Generous default for authenticated dashboards with background polling (Issue #767).

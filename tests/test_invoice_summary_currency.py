@@ -101,7 +101,7 @@ def portal_login(client, project):
     def login():
         with client.session_transaction() as sess:
             sess.clear()
-            sess["client_portal_id"] = portal_client.id
+        client.post("/client-portal/login", data={"username": "report-client", "password": "report-client-password"})
 
     return login
 
@@ -255,12 +255,12 @@ def test_portal_dashboard_names_the_currency_that_is_owed(add_invoice, portal_ou
 
 @pytest.mark.parametrize("currency", ["EUR", "USD"])
 def test_portal_dashboard_with_one_currency_looks_as_before(add_invoice, portal_outstanding, currency):
-    # 600 + 2,000 + 100: a cancelled invoice and a draft count, as before; one paid in full does not
+    # 600: the client sees neither the cancelled invoice nor the draft, and one paid in full is not owed
     add_invoice("1000.00", currency, paid="400.00")
     add_invoice("2000.00", currency, status="cancelled")
     add_invoice("100.00", currency, status="draft")
     add_invoice("700.00", currency, paid="700.00", status="paid")
-    assert portal_outstanding() == ["2700.00", currency]
+    assert portal_outstanding() == ["600.00", currency]
 
 
 def test_portal_dashboard_with_nothing_owed_looks_as_before(add_invoice, portal_outstanding):

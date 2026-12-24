@@ -770,14 +770,14 @@ def test_deleted_draft_of_our_entity_notifies_nobody(app, project, test_client, 
     assert _notices() == []
 
 
-def test_without_our_entity_a_draft_notifies_when_created(app, project, test_client, user):
+def test_without_our_entity_a_draft_notifies_when_issued(app, project, test_client, user):
     _disable("billing_entities")
     draft = _draft(project, test_client, user, number="INV-1")
     _created(draft)
-    assert _notices() == ["New Invoice: INV-1"]  # as before the series
+    assert _notices() == []
     _issue(draft)
     billing.send_issue_notifications()
-    assert _notices() == ["New Invoice: INV-1"]  # and not again
+    assert _notices() == ["New Invoice: INV-1"]
 
 
 def test_issue_does_not_notify_twice_when_the_client_was_told_before(app, project, test_client, user, entity):

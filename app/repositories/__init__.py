@@ -4,6 +4,7 @@ This layer provides a clean interface for database operations,
 making it easier to test and maintain.
 """
 
+from .client_portal_person_repository import ClientPortalPersonRepository
 from .client_repository import ClientRepository
 from .comment_repository import CommentRepository
 from .expense_repository import ExpenseRepository
@@ -22,6 +23,7 @@ __all__ = [
     "InvoiceRepository",
     "UserRepository",
     "ClientRepository",
+    "ClientPortalPersonRepository",
     "TaskRepository",
     "ExpenseRepository",
     "PaymentRepository",

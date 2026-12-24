@@ -30,7 +30,7 @@
                         <h3 class="font-bold text-text-light dark:text-text-dark truncate" title="{{ attachment.original_filename if attachment.original_filename else attachment.filename }}">
                             {{ attachment.original_filename if attachment.original_filename else attachment.filename }}
                         </h3>
-                        {% if hasattr(attachment, 'project') and attachment.project %}
+                        {% if hasattr(attachment, 'project') and attachment.project and 'projects' in portal_sections %}
                         <p class="text-sm text-text-muted-light dark:text-text-muted-dark mt-1 flex items-center">
                             <i class="fas fa-folder text-primary mr-1 text-xs"></i>
                             {{ attachment.project.name }}

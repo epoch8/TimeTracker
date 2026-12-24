@@ -55,6 +55,11 @@ OIDC_ADMIN_EMAILS=alice@company.com,bob@company.com
 # If set, TimeTracker will redirect to the provider's logout endpoint after local logout.
 OIDC_POST_LOGOUT_REDIRECT_URI=https://your-app.example.com/
 
+# Optional: clients sign in to the client portal through OIDC (see "Clients in the client portal")
+OIDC_CLIENT_PORTAL_ENABLED=true
+# Optional: only members of these groups can become new users
+OIDC_STAFF_GROUPS=staff
+
 # Optional: Advanced DNS resolution and metadata fetch configuration
 # DNS resolution strategy: "auto" (try socket then getaddrinfo), "socket", "getaddrinfo", or "both" (default: "auto")
 OIDC_DNS_RESOLUTION_STRATEGY=auto
@@ -106,6 +111,48 @@ Also ensure the standard app settings are configured (database, secret key, etc.
   - We upsert a local user record with `username`, `full_name`, `email`, and store OIDC linkage in `oidc_issuer` + `oidc_sub`.
   - If `ALLOW_SELF_REGISTER=true` (default), unknown users are created on first login; otherwise they’re blocked.
   - Admin role can be granted if user’s groups contains `OIDC_ADMIN_GROUP` or if user’s email is in `OIDC_ADMIN_EMAILS`.
+
+#### Clients in the client portal
+
+By default everybody who signs in through OIDC is a user of the app. Set `OIDC_CLIENT_PORTAL_ENABLED=true` to let people of your clients sign in to the [client portal](../../CLIENT_PORTAL.md) with the same provider. They get the portal of their client only and no user account. The provider only says who a person is; what the person sees is decided in TimeTracker.
+
+Before you switch it on, check the provider:
+
+- **It verifies the email of everybody who registers.** You recognize people on the list by their email, and TimeTracker does not check whether the provider has verified it. People choose their name themselves.
+- **It limits registration,** for example with a verified email and a captcha. The list keeps the 200 people who came last. If somebody is missing from a full list, ask the person to sign in once more and give access right away.
+- **It keeps `iss` and `sub` of a person.** TimeTracker knows people by these two only, never by the email. After a change of the issuer address or of how `sub` is made, everybody waits for access again.
+- **Its other applications are closed to clients.** Anybody who can register gets an account at the provider. Allow the other applications to the groups of your staff only.
+- **It lets clients open TimeTracker,** and sends the groups of your staff in the claim `OIDC_GROUPS_CLAIM`.
+
+Then:
+
+1. Set `OIDC_CLIENT_PORTAL_ENABLED=true` and `OIDC_STAFF_GROUPS` to the groups of your staff. Restart the app.
+2. Set `OIDC_POST_LOGOUT_REDIRECT_URI` if the provider supports it. Without it, signing out of the portal leaves the person signed in at the provider, and on a shared computer the next person gets in without a password.
+3. On the client page press **Edit Client** and enable the client portal.
+4. Ask the people of the client to register at the provider and to sign in once at `/client-portal/login`. They read "Your access is not set up yet".
+5. Open **Clients** → **Waiting for access**, compare the email with the client, choose the client and press **Give access**. From the next sign-in the person sees the portal.
+
+Who gets where while the setting is on:
+
+| Person | Result |
+|--------|--------|
+| In `OIDC_STAFF_GROUPS` | The app, with an existing user account or, if `ALLOW_SELF_REGISTER` allows it, a new one; also when the person was given access to a portal |
+| User account used with OIDC before, not portal-only | The app |
+| The same, and given access to a portal, but not in `OIDC_STAFF_GROUPS` | "Your access is not set up yet" |
+| Given access to a client with an open portal | The portal of this client |
+| Given access, but the portal is closed | "Your access is not set up yet"; the access stays for when the portal opens again |
+| Everybody else | "Your access is not set up yet", and a line under **Waiting for access** |
+
+A disabled user account, a portal-only user in a staff group and any failure of the check, such as no answer from the provider's userinfo endpoint, are refused too and do not appear on the list. The page is the same for all of them; the reason is in the application log: `OIDC callback: refused, reason=...`.
+
+- **No staff groups:** if `OIDC_STAFF_GROUPS` is empty, users who signed in through OIDC before still get in, and new ones wait on the list with the clients. Do not give them access to a portal: set the groups.
+- **`OIDC_STAFF_GROUPS` without the client portal** works too: whoever is not in these groups and has not signed in through OIDC before reads "Your access is not set up yet", also when registration is open. Nobody is put on a list.
+- **One person, one client:** a person can open the portal of one client. Somebody who works for two needs two accounts at the provider.
+- **A client who already has a user account** from an earlier sign-in still opens the app. Delete the account, and the person waits for access at the next sign-in. If it has time entries and can't be deleted, check **Enable Client Portal** in the user form, choose the client, then check **Portal only**, which appears only after that; then give access as to everybody else.
+- **Passwords:** with `AUTH_METHOD=oidc` portal passwords, and links to set one, stop working, and clients who signed in with a password sign in again. With `both` or `all` clients may use either way.
+- **Other ways to sign in:** the list is for OIDC only. With `all`, do not give clients access through SAML or LDAP: they would become users of the app. With `both` or `all` and self-registration on, the form at `/login` creates a user, not a client, for an unknown username.
+- **Losing access:** press **Remove** next to the person on the client page; an open portal closes at once. Closing the account at the provider stops only the next sign-in.
+- **Switching it off, or going back to an earlier version:** first take the clients' access to this application away at the provider; otherwise the next client who signs in may become a user of the app. Portals that people opened through OIDC close as soon as the setting is off. While `OIDC_STAFF_GROUPS` is set, or while any client has people, clients do not become users even if `OIDC_CLIENT_PORTAL_ENABLED` is lost by mistake. To let unknown people register as users again, remove the people on the client pages and clear both settings.
 
 ### 5) Authentication Methods
 
@@ -235,6 +282,8 @@ Relevant columns on `users` for SSO and account linking include:
 - `email` (nullable)
 - `oidc_issuer`, `oidc_sub` (nullable), with a unique constraint on `(oidc_issuer, oidc_sub)` where applicable
 - `auth_provider` (`local`, `oidc`, or `ldap`) — set automatically from the login path; used to avoid local password login for LDAP-managed users when `AUTH_METHOD=all`
+
+The table `client_portal_people` holds the people who signed in to the client portal through OIDC, or wait for access to it.
 
 If your DB was not migrated automatically, run your usual migration flow (e.g. `flask db upgrade` / Alembic).
 

@@ -60,6 +60,14 @@ def _apply_admin_mapping(
     return admin_set
 
 
+def find_linked_user(provider: str, issuer: str, subject: str) -> User | None:
+    """The user account linked to this person of an external IdP."""
+    user = User.query.filter_by(external_issuer=issuer, external_subject=subject).first()
+    if not user and provider == "oidc":
+        user = User.query.filter_by(oidc_issuer=issuer, oidc_sub=subject).first()
+    return user
+
+
 def provision_external_user(
     provider: str,
     subject: str,
@@ -91,9 +99,7 @@ def provision_external_user(
     username = _normalize_username(username, email, subject)
 
     # Lookup order: external pair → oidc pair (legacy) → email → username
-    user = User.query.filter_by(external_issuer=issuer, external_subject=subject).first()
-    if not user and provider == "oidc":
-        user = User.query.filter_by(oidc_issuer=issuer, oidc_sub=subject).first()
+    user = find_linked_user(provider, issuer, subject)
     if not user and email:
         user = User.query.filter_by(email=email).first()
     if not user:

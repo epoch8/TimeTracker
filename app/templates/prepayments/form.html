@@ -65,7 +65,7 @@
         {% if receivers %}
         {{ form_select('billing_entity_id', _('Returned by') if refund else _('Received by'), receivers, selected=data.billing_entity_id, error=error_of('billing_entity_id')|trim) }}
         {% endif %}
-        {{ form_group('reference', _('Reference'), value=data.reference, attrs='maxlength="100"', autocomplete='off', help_text=_('For example the number of the bank transfer')) }}
+        {{ form_group('reference', _('Reference'), value=data.reference, attrs='maxlength="100"', autocomplete='off', help_text=_('For example the number of the bank transfer. The client sees it in the portal.')) }}
         <div class="sm:col-span-2">
             <label for="note" class="form-label">{{ _('Internal note') }}</label>
             <textarea id="note" name="note" rows="2" class="form-input">{{ data.note }}</textarea>

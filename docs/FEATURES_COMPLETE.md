@@ -496,6 +496,7 @@ TimeTracker is a comprehensive, self-hosted time tracking and project management
 - What is left, where the money went and an estimate after the drafts paid from it and unbilled work, on the client page
 - Invoices are paid from it when they are issued; cancelling or crediting an invoice gives the money back
 - The PDF and the email say what was paid from it and what is still due; reports count the money once
+- The client sees it in the portal: money received, invoices paid from it, what is left
 - Guide: [Prepayments](PAYMENT_TRACKING.md#prepayments)
 
 #### 46. **Invoice Status Management**

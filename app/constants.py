@@ -57,6 +57,28 @@ class PaymentStatus(Enum):
 # Nothing is left to pay: use this, not "fully_paid", wherever an overpaid invoice must not look open
 SETTLED_PAYMENT_STATUSES = (PaymentStatus.FULLY_PAID.value, PaymentStatus.OVERPAID.value)
 
+# Sections of the client portal, in the order of its menu; each one can be closed for a client
+CLIENT_PORTAL_SECTIONS = (
+    "projects",
+    "invoices",
+    "time_entries",
+    "notifications",
+    "approvals",
+    "messages",
+    "issues",
+    "prepayment",
+    "quotes",
+    "documents",
+    "reports",
+    "activity",
+)
+
+# How much of the billed hours a client sees; without a choice it sees all tracked time
+CLIENT_PORTAL_TIME_DETAILS = ("summary", "detailed")
+
+# People who signed in through OIDC and wait for access to a client portal. Above it the one not seen for longest goes
+CLIENT_PORTAL_MAX_WAITING = 200
+
 
 class TaskStatus(Enum):
     """Task status values"""

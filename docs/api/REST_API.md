@@ -1366,6 +1366,10 @@ Both `reports/unbilled` and `reports/expenses` keep currencies apart: `by_curren
 
 Payment CRUD lives under `/api/v1/payments` (`read:payments` / `write:payments`). Recording a completed payment that fully settles an invoice emits `invoice.paid`; refunds emit `payment.refunded`. A payment counts only in the currency of its invoice: another `currency` returns **409** `currency_mismatch`, and amounts are never converted. Without `currency` a new payment is in the one of the invoice. A payment made from the client's prepayment cannot be changed or deleted: **409** `prepayment_draw`. See [Webhooks](../features/webhooks.md).
 
+### Client portal
+
+The API of the client portal (`/api/v1/portal`) and what a client sees in it are described in [Client Portal](../CLIENT_PORTAL.md#choosing-what-a-client-sees).
+
 ## Webhook Support
 
 Webhooks are supported for real-time notifications. You can receive notifications when time entries are created/updated, projects change status, tasks are completed, timer events occur, and invoice/payment lifecycle events fire (`invoice.sent`, `invoice.paid`, `invoice.overdue`, `credit_note.created`, `payment.refunded`, and related). See [Webhooks](../features/webhooks.md) for setup and event types.

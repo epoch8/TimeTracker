@@ -10,6 +10,8 @@ from typing import Any, Dict, List, Optional
 from app import db
 from app.models import Client, TimeEntry
 from app.models.client_time_approval import ClientApprovalPolicy, ClientApprovalStatus, ClientTimeApproval
+from app.services.client_portal_people_service import emit_to_portal
+from app.services.client_visibility import portal_sections
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +32,9 @@ class ClientApprovalService:
         client = Client.query.get(project.client_id)
         if not client:
             return {"success": False, "message": "Client not found", "error": "client_not_found"}
+
+        if "approvals" not in portal_sections(client):
+            return {"success": False, "message": "Approvals are closed for this client", "error": "section_closed"}
 
         # Check if already pending
         existing = ClientTimeApproval.query.filter_by(
@@ -53,12 +58,10 @@ class ClientApprovalService:
 
         # Real-time: emit to client portal room
         try:
-            from app import socketio
-
-            socketio.emit(
+            emit_to_portal(
+                client.id,
                 "client_approval_update",
                 {"approval_id": approval.id, "status": approval.status.value, "event": "requested"},
-                room=f"client_portal_{client.id}",
             )
         except Exception as e:
             logger.debug("SocketIO emit for client approval skipped: %s", e)
@@ -130,12 +133,10 @@ class ClientApprovalService:
         if not approval.client_id:
             return
         try:
-            from app import socketio
-
-            socketio.emit(
+            emit_to_portal(
+                approval.client_id,
                 "client_approval_update",
                 {"approval_id": approval.id, "status": approval.status.value, "event": event},
-                room=f"client_portal_{approval.client_id}",
             )
         except Exception as e:
             logger.debug("SocketIO emit for client approval update skipped: %s", e)

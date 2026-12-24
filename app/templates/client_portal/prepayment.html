@@ -1,0 +1,84 @@
+{% extends "client_portal/base.html" %}
+{% from "components/ui.html" import page_header %}
+
+{% block title %}{{ _('Prepayment') }} - {{ _('Client Portal') }}{% endblock %}
+
+{% block content %}
+{{ page_header(
+    icon_class='fas fa-wallet',
+    title_text=_('Prepayment'),
+    subtitle_text=_('Money you paid in advance, and the invoices paid from it'),
+    breadcrumbs=[
+        {'text': _('Client Portal'), 'url': url_for('client_portal.dashboard')},
+        {'text': _('Prepayment')}
+    ]
+) }}
+
+{% set muted = 'text-text-muted-light dark:text-text-muted-dark' %}
+{% set head = 'text-left py-4 px-6 text-sm font-semibold ' ~ muted %}
+{% set cell = 'py-4 px-6 text-sm text-text-light dark:text-text-dark' %}
+{% set kinds = {'receipt': _('Received from you'), 'refund': _('Returned to you'), 'invoice': _('Paid for invoices')} %}
+{% for statement in statements %}
+{% set currency = statement.currency %}
+{% set last = statement.last_invoice %}
+<section class="bg-card-light dark:bg-card-dark border border-border-light dark:border-border-dark rounded-xl shadow-lg overflow-hidden mb-6" aria-labelledby="prepayment{{ loop.index }}">
+    <div class="p-6 grid grid-cols-1 md:grid-cols-2 gap-6 [overflow-wrap:anywhere]">
+        <div>
+            <h2 id="prepayment{{ loop.index }}" class="text-lg font-semibold text-text-light dark:text-text-dark">{{ statement.project_name or _('All projects') }} · {{ currency }}</h2>
+            <p class="text-sm mt-4 {{ muted }}">{{ _('Prepayment left') }}</p>
+            <p class="text-3xl font-bold text-text-light dark:text-text-dark">{{ statement.left|format_money }} {{ currency }}</p>
+            <p class="text-sm mt-1 {{ muted }}">
+                {%- if last %}{{ _('after invoice %(number)s of %(day)s', number=last.invoice_number, day=last.invoice_date|format_date) }}
+                {%- else %}{{ _('as of %(day)s', day=today|format_date) }}{% endif -%}
+            </p>
+        </div>
+        <dl class="space-y-2 text-sm text-text-light dark:text-text-dark md:self-end">
+            {% for kind, label in kinds.items() %}
+            {% set total = statement.total(kind) %}
+            {% if total %}
+            <div class="flex justify-between gap-3">
+                <dt class="{{ muted }}">{{ label }}</dt>
+                <dd class="font-medium whitespace-nowrap">{{ total|format_money|replace('-', '−') }} {{ currency }}</dd>
+            </div>
+            {% endif %}
+            {% endfor %}
+        </dl>
+    </div>
+    <div class="overflow-x-auto p-4 md:p-0">
+        <table class="w-full responsive-cards" aria-labelledby="prepayment{{ loop.index }}">
+            <thead class="bg-background-light dark:bg-background-dark border-y border-border-light dark:border-border-dark">
+                <tr>
+                    <th scope="col" class="{{ head }}">{{ _('Date') }}</th>
+                    <th scope="col" class="{{ head }}">{{ _('Description') }}</th>
+                    <th scope="col" class="{{ head }} md:text-right">{{ _('Amount') }}</th>
+                </tr>
+            </thead>
+            <tbody class="md:divide-y divide-border-light dark:divide-border-dark">
+                {% for row in statement.rows %}
+                <tr class="hover:bg-background-light dark:hover:bg-background-dark transition-colors">
+                    <td class="{{ cell }} whitespace-nowrap" data-label="{{ _('Date') }}">{{ row.day|format_date }}</td>
+                    <td class="{{ cell }}" data-label="{{ _('Description') }}">
+                        <div class="min-w-0 text-right md:text-left [overflow-wrap:anywhere]">
+                            {% if row.kind != 'invoice' %}
+                            {{ kinds[row.kind] }}
+                            {% set original = _('%(original)s at %(rate)s', original=(row.original_amount|format_money) ~ ' ' ~ row.original_currency, rate=row.exchange_rate) if row.original_currency %}
+                            {% set details = [original, row.payer, row.reference] | select | join(' · ') %}
+                            {% if details %}<p class="text-xs {{ muted }}">{{ details }}</p>{% endif %}
+                            {% elif row.invoice_id %}
+                            <a href="{{ url_for('client_portal.view_invoice', invoice_id=row.invoice_id) }}" class="text-primary dark:text-primary-400 hover:underline">{{ _('Invoice %(number)s', number=row.invoice_number) }}</a>
+                            {% elif row.invoice_number %}
+                            {{ _('Invoice %(number)s', number=row.invoice_number) }}
+                            {% else %}
+                            {{ _('Invoice') }}
+                            {% endif %}
+                        </div>
+                    </td>
+                    <td class="{{ cell }} font-medium whitespace-nowrap md:text-right" data-label="{{ _('Amount') }}">{{ '+' if row.amount > 0 }}{{ row.amount|format_money|replace('-', '−') }} {{ currency }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endfor %}
+{% endblock %}

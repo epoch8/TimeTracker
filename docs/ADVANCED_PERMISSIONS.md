@@ -124,7 +124,7 @@ Projects and clients track `created_by` for workspace isolation. Rows with `crea
 #### Clients
 - `view_own_clients` / `view_all_clients` (legacy `view_clients` = view all)
 - `create_clients`
-- `edit_own_clients` / `edit_all_clients` (legacy `edit_clients` = edit all)
+- `edit_own_clients` / `edit_all_clients` (legacy `edit_clients` = edit all); also opens and closes the client portal, chooses what the client sees there, ends its sessions, sees who waits for access after signing in through OIDC, and gives or removes that access
 - `delete_own_clients` / `delete_all_clients` (legacy `delete_clients` = delete all)
 - `manage_client_notes`
 

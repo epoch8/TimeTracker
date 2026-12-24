@@ -12,8 +12,8 @@ from typing import Any, Dict, List, Optional
 from flask_babel import gettext as _
 
 from app import db
-from app.constants import SETTLED_PAYMENT_STATUSES, InvoiceStatus, PaymentStatus, WebhookEvent
-from app.models import CreditNote, Invoice, InvoiceItem, TimeEntry
+from app.constants import InvoiceStatus, PaymentStatus, WebhookEvent
+from app.models import Invoice, InvoiceItem, TimeEntry
 from app.repositories import InvoiceRepository, ProjectRepository
 from app.utils.db import safe_commit
 from app.utils.event_bus import emit_event
@@ -1117,26 +1117,14 @@ class InvoiceService:
         else:
             all_invoices = Invoice.query.filter_by(created_by=user_id).all() if user_id else []
 
-        # Credit notes in one query: ``outstanding_amount`` would read them for every invoice
-        credited: Dict[int, Decimal] = {}
-        for note in CreditNote.query.join(Invoice).filter(Invoice.payment_status.notin_(SETTLED_PAYMENT_STATUSES)):
-            if note.is_issued:
-                credited[note.invoice_id] = credited.get(note.invoice_id, Decimal("0")) + note.amount
-
-        def owed(inv: Invoice) -> Decimal:
-            """Only open invoices: money overpaid on one does not reduce what is owed on another"""
-            if inv.is_settled:
-                return Decimal("0")
-            total = inv.total_amount + (inv.late_fee_amount or 0)
-            return total - (inv.amount_paid or 0) - credited.get(inv.id, 0)
-
+        owed = self.invoice_repo.get_amounts_owed(all_invoices)
         amounts = {
             "total_amount": lambda inv: inv.total_amount,
             "paid_amount": lambda inv: inv.amount_paid,
             "fully_paid_amount": lambda inv: inv.amount_paid if inv.is_settled else 0,
             "partially_paid_amount": lambda inv: inv.amount_paid if inv.payment_status == "partially_paid" else 0,
-            "overdue_amount": lambda inv: inv.outstanding_amount if inv.status == "overdue" else 0,
-            "outstanding_amount": owed,
+            "overdue_amount": lambda inv: owed.get(inv.id, 0) if inv.status == "overdue" else 0,
+            "outstanding_amount": lambda inv: owed.get(inv.id, 0),
         }
         counted = [inv for inv in all_invoices if inv.status != "cancelled"]
         by_currency = sum_by_currency(counted, amounts)

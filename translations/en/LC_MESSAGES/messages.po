@@ -38251,6 +38251,66 @@ msgstr "No open invoice balances."
 msgid "Project costs in other currencies are not included:"
 msgstr "Project costs in other currencies are not included:"
 
+#: app/utils/client_portal_session.py:121
+msgid "Access is closed."
+msgstr "Access is closed."
+
+#: app/utils/client_portal_session.py:121
+msgid "Please sign in again."
+msgstr "Please sign in again."
+
+#: app/routes/client_portal.py:338
+msgid "If your access was closed, contact your manager."
+msgstr "If your access was closed, contact your manager."
+
+#: app/services/client_portal_access_service.py:20
+msgid "Set a portal username together with the portal password."
+msgstr "Set a portal username together with the portal password."
+
+#: app/services/client_portal_access_service.py:25
+msgid "This portal username belongs to a user. Choose another one."
+msgstr "This portal username belongs to a user. Choose another one."
+
+#: app/routes/clients.py:622
+msgid "Nobody can sign in to this portal yet. Give a user access to it, or set a portal username and password."
+msgstr "Nobody can sign in to this portal yet. Give a user access to it, or set a portal username and password."
+
+#: app/routes/clients.py:629
+#, python-format
+msgid "%(num)d open invoice still uses %(email)s. Its reminders go to that address."
+msgid_plural "%(num)d open invoices still use %(email)s. Their reminders go to that address."
+msgstr[0] "%(num)d open invoice still uses %(email)s. Its reminders go to that address."
+msgstr[1] "%(num)d open invoices still use %(email)s. Their reminders go to that address."
+
+#: app/routes/clients.py:952
+msgid "Everybody has to sign in to this portal again."
+msgstr "Everybody has to sign in to this portal again."
+
+#: app/routes/admin.py:1197 app/routes/admin.py:1316
+msgid "This username belongs to a client portal. Choose another one."
+msgstr "This username belongs to a client portal. Choose another one."
+
+#: app/routes/admin.py:1456
+#, python-format
+msgid "The portal of %(name)s is closed. Open it on the client page."
+msgstr "The portal of %(name)s is closed. Open it on the client page."
+
+#: app/templates/clients/edit.html:182
+msgid "Unique username for portal login. Leave empty if clients sign in with user accounts."
+msgstr "Unique username for portal login. Leave empty if clients sign in with user accounts."
+
+#: app/templates/clients/edit.html:249
+msgid "Sign everybody out of this portal?"
+msgstr "Sign everybody out of this portal?"
+
+#: app/templates/clients/edit.html:252
+msgid "End all portal sessions"
+msgstr "End all portal sessions"
+
+#: app/templates/clients/edit.html:256
+msgid "Everybody has to sign in again, and links to set a password stop working. This also happens when you change the password or close the portal."
+msgstr "Everybody has to sign in again, and links to set a password stop working. This also happens when you change the password or close the portal."
+
 #: app/services/payment_service.py:88
 #, python-format
 msgid "The invoice is in %(invoice)s and the payment is in %(payment)s. Correct the invoice into %(payment)s and check its prices; or record the amount in %(invoice)s and mention %(payment)s in the notes."
@@ -38578,6 +38638,88 @@ msgstr "%(tasks)s and %(count)d more"
 msgid "Skipped %(count)d task(s) with time tracked for another client: %(tasks)s"
 msgstr "Skipped %(count)d task(s) with time tracked for another client: %(tasks)s"
 
+#: app/templates/clients/edit.html:172
+msgid "What the client sees"
+msgstr "What the client sees"
+
+#: app/templates/clients/edit.html:195
+msgid "A section without a tick is closed: it is not in the menu, its links do not open, and the client gets no notifications about it."
+msgstr "A section without a tick is closed: it is not in the menu, its links do not open, and the client gets no notifications about it."
+
+#: app/templates/clients/edit.html:202
+msgid "All tracked time, with rates and budgets of the projects"
+msgstr "All tracked time, with rates and budgets of the projects"
+
+#: app/templates/clients/edit.html:204
+msgid "Only in invoices"
+msgstr "Only in invoices"
+
+#: app/templates/clients/edit.html:205
+msgid "Summary: billed hours by month and project"
+msgstr "Summary: billed hours by month and project"
+
+#: app/templates/clients/edit.html:206
+msgid "Every entry: billed hours with names and comments"
+msgstr "Every entry: billed hours with names and comments"
+
+#: app/templates/clients/edit.html:208
+msgid "Billed hours are the tracked hours in the issued invoices of this client; a quantity changed by hand on an invoice does not change them. What the lines of an invoice say does not depend on this choice."
+msgstr "Billed hours are the tracked hours in the issued invoices of this client; a quantity changed by hand on an invoice does not change them. What the lines of an invoice say does not depend on this choice."
+
+#: app/templates/admin/client_portal_customization.html:91
+msgid "What the client sees is chosen on the client page."
+msgstr "What the client sees is chosen on the client page."
+
+#: app/templates/client_portal/reports.html:51 app/templates/client_portal/widgets/stats.html:24
+msgid "Hours in issued invoices"
+msgstr "Hours in issued invoices"
+
+#: app/templates/client_portal/time_entries.html:21
+msgid "These are the hours billed in your issued invoices."
+msgstr "These are the hours billed in your issued invoices."
+
+#: app/templates/client_portal/time_entries.html:22
+msgid "They are shown by month, so a period covers whole months."
+msgstr "They are shown by month, so a period covers whole months."
+
+#: app/templates/client_portal/time_entries.html:103
+#: app/templates/client_portal/widgets/time_entries.html:25
+msgid "Hours will appear here once they are in an issued invoice."
+msgstr "Hours will appear here once they are in an issued invoice."
+
+#: app/templates/client_portal/dashboard.html:30
+#, python-format
+msgid "You are signed in as %(client_name)s. What your team shares with you will appear here."
+msgstr "You are signed in as %(client_name)s. What your team shares with you will appear here."
+
+#: app/routes/clients.py:887
+msgid "Clients sign in with single sign-on, not with a portal password."
+msgstr "Clients sign in with single sign-on, not with a portal password."
+
+#: app/routes/client_portal.py:331
+msgid "Use single sign-on to sign in."
+msgstr "Use single sign-on to sign in."
+
+#: app/templates/client_portal/login.html:52
+msgid "Use single sign-on to see your projects and invoices"
+msgstr "Use single sign-on to see your projects and invoices"
+
+#: app/templates/auth/sso_refused.html:8
+msgid "Your access is not set up yet. Please contact your manager."
+msgstr "Your access is not set up yet. Please contact your manager."
+
+#: app/templates/auth/sso_refused.html:11
+msgid "Sign out and use another account"
+msgstr "Sign out and use another account"
+
+#: app/templates/auth/sso_refused.html:12
+msgid "To use another account, first sign out at your sign-in provider."
+msgstr "To use another account, first sign out at your sign-in provider."
+
+#: app/templates/clients/edit.html:163
+msgid "Enable portal access for this client. Clients use single sign-on to view projects, invoices, and time entries."
+msgstr "Enable portal access for this client. Clients use single sign-on to view projects, invoices, and time entries."
+
 #: app/services/prepayment_service.py:222
 msgid "A client has prepaid money for this project, so it cannot be moved to another client."
 msgstr "A client has prepaid money for this project, so it cannot be moved to another client."
@@ -38775,8 +38917,8 @@ msgid "Received by"
 msgstr "Received by"
 
 #: app/templates/prepayments/form.html:67
-msgid "For example the number of the bank transfer"
-msgstr "For example the number of the bank transfer"
+msgid "For example the number of the bank transfer. The client sees it in the portal."
+msgstr "For example the number of the bank transfer. The client sees it in the portal."
 
 #: app/templates/prepayments/form.html:69
 msgid "Internal note"
@@ -39305,6 +39447,32 @@ msgstr "The amounts are too large in %(code)s. Check the exchange rate."
 msgid "The bank has no rate for this day yet, or it did not answer. Enter the rate, or try again in a few minutes."
 msgstr "The bank has no rate for this day yet, or it did not answer. Enter the rate, or try again in a few minutes."
 
+#: app/templates/client_portal/prepayment.html:12
+msgid "Money you paid in advance, and the invoices paid from it"
+msgstr "Money you paid in advance, and the invoices paid from it"
+
+#: app/templates/client_portal/prepayment.html:22
+msgid "Received from you"
+msgstr "Received from you"
+
+#: app/templates/client_portal/prepayment.html:22
+msgid "Returned to you"
+msgstr "Returned to you"
+
+#: app/templates/client_portal/prepayment.html:30
+msgid "Prepayment left"
+msgstr "Prepayment left"
+
+#: app/templates/client_portal/prepayment.html:33
+#, python-format
+msgid "after invoice %(number)s of %(day)s"
+msgstr "after invoice %(number)s of %(day)s"
+
+#: app/templates/client_portal/prepayment.html:34
+#, python-format
+msgid "as of %(day)s"
+msgstr "as of %(day)s"
+
 #: app/templates/components/_currency_total.html:10
 msgid "Total in"
 msgstr "Total in"
@@ -39347,3 +39515,118 @@ msgstr "Total Billable Amount"
 #, python-format
 msgid "No exchange rate: %(rates)s"
 msgstr "No exchange rate: %(rates)s"
+
+#: app/services/client_portal_people_service.py:42
+msgid "Clients cannot sign in through OIDC: OIDC_CLIENT_PORTAL_ENABLED is not set."
+msgstr "Clients cannot sign in through OIDC: OIDC_CLIENT_PORTAL_ENABLED is not set."
+
+#: app/services/client_portal_people_service.py:46
+#, python-format
+msgid "Access given. From the next sign-in the person sees the portal of %(client)s."
+msgstr "Access given. From the next sign-in the person sees the portal of %(client)s."
+
+#: app/services/client_portal_people_service.py:51
+msgid "The request was dismissed."
+msgstr "The request was dismissed."
+
+#: app/services/client_portal_people_service.py:57
+msgid "The person can no longer open this portal."
+msgstr "The person can no longer open this portal."
+
+#: app/services/client_portal_people_service.py:62
+msgid "This person is not waiting any more: somebody else has given access or dismissed the request."
+msgstr "This person is not waiting any more: somebody else has given access or dismissed the request."
+
+#: app/routes/clients.py:668
+msgid "Nobody can sign in to this portal yet. Ask the people of this client to sign in once, then open Clients > Waiting for access."
+msgstr "Nobody can sign in to this portal yet. Ask the people of this client to sign in once, then open Clients > Waiting for access."
+
+#: app/routes/clients.py:1065
+msgid "Choose a client."
+msgstr "Choose a client."
+
+#: app/templates/clients/edit.html:272
+msgid "People who can sign in"
+msgstr "People who can sign in"
+
+#: app/templates/clients/edit.html:279
+msgid "Last sign-in"
+msgstr "Last sign-in"
+
+#: app/templates/clients/edit.html:286
+msgid "No email"
+msgstr "No email"
+
+#: app/templates/clients/edit.html:290
+#, python-format
+msgid "Remove %(person)s from %(client)s? The portal closes for them at once."
+msgstr "Remove %(person)s from %(client)s? The portal closes for them at once."
+
+#: app/templates/clients/edit.html:292
+#, python-format
+msgid "Remove %(person)s"
+msgstr "Remove %(person)s"
+
+#: app/templates/clients/edit.html:300
+msgid "Nobody yet."
+msgstr "Nobody yet."
+
+#: app/templates/clients/edit.html:303
+msgid "People of this client sign in once with single sign-on. After that you can give them access."
+msgstr "People of this client sign in once with single sign-on. After that you can give them access."
+
+#: app/templates/clients/edit.html:305
+msgid "This portal is closed: check Enable Client Portal above and save first."
+msgstr "This portal is closed: check Enable Client Portal above and save first."
+
+#: app/templates/clients/edit.html:305
+msgid "Waiting for access"
+msgstr "Waiting for access"
+
+#: app/templates/clients/waiting_for_access.html:7
+msgid "People who signed in and cannot open a client portal yet."
+msgstr "People who signed in and cannot open a client portal yet."
+
+#: app/templates/clients/waiting_for_access.html:11
+msgid "People choose their name themselves. Compare the email with the client before you give access."
+msgstr "People choose their name themselves. Compare the email with the client before you give access."
+
+#: app/templates/clients/waiting_for_access.html:12
+msgid "You can choose only clients with an open portal that you may edit. To open a portal, check Enable Client Portal on the edit page of the client."
+msgstr "You can choose only clients with an open portal that you may edit. To open a portal, check Enable Client Portal on the edit page of the client."
+
+#: app/templates/clients/waiting_for_access.html:32
+#, python-format
+msgid "Client for %(person)s"
+msgstr "Client for %(person)s"
+
+#: app/templates/clients/waiting_for_access.html:43
+#, python-format
+msgid "Give access to %(person)s"
+msgstr "Give access to %(person)s"
+
+#: app/templates/clients/waiting_for_access.html:43
+msgid "Give access"
+msgstr "Give access"
+
+#: app/templates/clients/waiting_for_access.html:45
+#, python-format
+msgid "Dismiss %(person)s? The person appears here again after another sign-in."
+msgstr "Dismiss %(person)s? The person appears here again after another sign-in."
+
+#: app/templates/clients/waiting_for_access.html:47
+#, python-format
+msgid "Dismiss %(person)s"
+msgstr "Dismiss %(person)s"
+
+#: app/templates/clients/waiting_for_access.html:57
+msgid "Nobody is waiting"
+msgstr "Nobody is waiting"
+
+#: app/templates/clients/waiting_for_access.html:57
+msgid "People of a client appear here after they sign in with single sign-on for the first time."
+msgstr "People of a client appear here after they sign in with single sign-on for the first time."
+
+#: app/services/client_portal_people_service.py:57
+msgid "This person is not on the list of this client any more."
+msgstr "This person is not on the list of this client any more."

@@ -1,5 +1,6 @@
 import os
 from datetime import datetime
+from urllib.parse import urlencode
 
 from flask import (
     Blueprint,
@@ -13,11 +14,12 @@ from flask import (
     url_for,
 )
 from flask_babel import gettext as _
-from flask_login import current_user, login_required, login_user, logout_user
+from flask_login import current_user, login_required, logout_user
 
 from app import db, limiter, log_event, oauth, track_event
 from app.config import Config
-from app.models import User
+from app.models import Client, ClientPortalPerson, User
+from app.services.client_sso_service import ClientSsoService, SsoDecision
 from app.utils.auth_method import (
     allows_passwordless_login,
     auth_includes_ldap,
@@ -26,12 +28,21 @@ from app.utils.auth_method import (
     auth_includes_saml,
     forgot_password_available,
     normalize_auth_method,
+    oidc_access_is_limited,
     requires_password_form,
 )
 from app.utils.cache import get_cache
+from app.utils.client_portal_session import (
+    end_portal_sign_in,
+    get_active_native_client_portal_id,
+    record_user_sign_in,
+    sign_in_user,
+    start_native_portal_session,
+)
 from app.utils.config_manager import ConfigManager
 from app.utils.db import safe_commit
 from app.utils.deleted_usernames import is_username_reserved
+from app.utils.error_handling import sanitize_log_value
 from app.utils.posthog_funnels import track_onboarding_started
 from app.utils.safe_redirect import is_safe_next_url, safe_redirect, safe_redirect_target
 
@@ -129,37 +140,21 @@ def _try_client_portal_login(username: str, password: str):
     Returns a Flask response when this login attempt should end here, or None when
     no portal client matches the username (caller continues normal user auth).
     """
-    from app.models import Client
-
     client = Client.find_portal_by_username(username)
     if not client:
         return None
 
-    if not client.is_active:
+    if not client.portal_open or not password or not client.check_portal_password(password):
         log_event(
             "auth.login_failed",
             username=username,
-            reason="client_portal_inactive",
-            auth_method="client_portal",
-        )
-        flash(_("Account is disabled. Please contact an administrator."), "error")
-        return render_template("auth/login.html", **_login_template_vars())
-
-    if not password or not client.check_portal_password(password):
-        log_event(
-            "auth.login_failed",
-            username=username,
-            reason="client_portal_invalid_password",
+            reason="client_portal_invalid_password" if client.portal_open else "client_portal_inactive",
             auth_method="client_portal",
         )
         flash(_("Invalid username or password"), "error")
         return render_template("auth/login.html", **_login_template_vars())
 
-    logout_user()
-    session.pop("_user_id", None)
-    session.pop("user_id", None)
-    session["client_portal_id"] = client.id
-    session.permanent = True
+    start_native_portal_session(client)
 
     log_event("auth.login", client_id=client.id, auth_method="client_portal")
     flash(_("Welcome, %(client_name)s!", client_name=client.name), "success")
@@ -170,6 +165,122 @@ def _try_client_portal_login(username: str, password: str):
         allowed_prefixes=("/client-portal",),
         fallback=url_for("client_portal.dashboard"),
     )
+
+
+def _remember_id_token(token) -> None:
+    """Persist the id_token of a sign-in for a possible end-session at the provider."""
+    try:
+        if isinstance(token, dict) and token.get("id_token"):
+            # IMPORTANT: Don't store the full id_token in the cookie session.
+            # It can be large (e.g., groups claim), which can overflow cookie limits
+            # and cause login loops (session dropped/truncated by the browser).
+            import secrets
+
+            id_token = token.get("id_token")
+            key = secrets.token_urlsafe(24)
+            cache_key = f"oidc:id_token:{key}"
+            try:
+                ttl = int(
+                    getattr(current_app.config.get("PERMANENT_SESSION_LIFETIME"), "total_seconds", lambda: 86400)()
+                )
+            except Exception:
+                # Expected when PERMANENT_SESSION_LIFETIME is missing or not a timedelta.
+                current_app.logger.debug("OIDC id_token cache TTL defaulted to 86400", exc_info=True)
+                ttl = 86400
+
+            cache = get_cache()
+            cache.set(cache_key, id_token, ttl=ttl)
+            session["oidc_id_token_key"] = key
+            # Backwards compatibility cleanup
+            session.pop("oidc_id_token", None)
+    except Exception:
+        current_app.logger.debug("Could not cache OIDC id_token server-side", exc_info=True)
+
+
+def _take_id_token() -> str | None:
+    """The id_token remembered at the sign-in, removed from the session and the cache."""
+    # Backwards compatibility: older versions stored the full id_token in the cookie session.
+    # Keep it for RP-initiated logout if present, but don't continue storing it.
+    id_token = session.pop("oidc_id_token", None)
+
+    # New approach: store only a small reference key in the cookie session and keep the
+    # full id_token server-side (Redis/in-memory cache) to avoid oversized session cookies.
+    id_token_key = session.pop("oidc_id_token_key", None)
+    if id_token_key:
+        try:
+            cache = get_cache()
+            cache_key = f"oidc:id_token:{id_token_key}"
+            cached = cache.get(cache_key)
+            # Prefer cached token when available; otherwise fall back to legacy value.
+            if cached:
+                id_token = cached
+            # Best-effort cleanup: token should not linger after logout.
+            cache.delete(cache_key)
+        except Exception:
+            current_app.logger.debug("OIDC id_token cache cleanup on logout failed", exc_info=True)
+    return id_token
+
+
+def _provider_sign_out_url(id_token: str | None, post_logout: str | None) -> str | None:
+    """End-session page of the provider, or None if it has none or does not answer."""
+    client = oauth.create_client("oidc")
+    if not client:
+        return None
+    try:
+        metadata = client.load_server_metadata()
+        end_session_endpoint = metadata.get("end_session_endpoint") or metadata.get("revocation_endpoint")
+    except Exception:
+        current_app.logger.debug("OIDC end-session redirect failed", exc_info=True)
+        return None
+    if not end_session_endpoint:
+        return None
+    params = {"id_token_hint": id_token, "post_logout_redirect_uri": post_logout}
+    return f"{end_session_endpoint}?{urlencode({name: value for name, value in params.items() if value})}"
+
+
+def _portal_sign_out_reaches_provider() -> bool:
+    """Whether signing out of the client portal also ends this browser's session at the provider."""
+    post_logout = getattr(Config, "OIDC_POST_LOGOUT_REDIRECT_URI", None)
+    return bool(post_logout and oidc_access_is_limited() and session.get("oidc_id_token_key"))
+
+
+def client_sso_sign_out_url() -> str | None:
+    """Where the sign-out of the client portal ends the provider's session: for clients, and for users too.
+
+    None for a browser that did not sign in through OIDC, without OIDC_POST_LOGOUT_REDIRECT_URI,
+    and where OIDC refuses nobody.
+    """
+    if not _portal_sign_out_reaches_provider():
+        return None
+    id_token = _take_id_token()
+    # Providers may refuse a return address that comes without the token
+    return _provider_sign_out_url(id_token, Config.OIDC_POST_LOGOUT_REDIRECT_URI if id_token else None)
+
+
+def _sign_client_in(person: ClientPortalPerson, token, subject: str):
+    """Open the portal of the client that this person was given access to. No user account is involved."""
+    client = person.client
+    next_page = session.pop("oidc_next", None)
+    start_native_portal_session(client, person)
+    _remember_id_token(token)
+    # The only record of which person of the client came in
+    log_event("auth.login", client_id=client.id, auth_method="client_portal_oidc", subject=subject)
+    current_app.logger.info("OIDC callback: client %s signed in, sub=%s", client.id, sanitize_log_value(subject))
+    flash(_("Welcome, %(client_name)s!", client_name=client.name), "success")
+    return safe_redirect(next_page, allowed_prefixes=("/client-portal",), fallback=url_for("client_portal.dashboard"))
+
+
+def _refuse_sso(token, subject: str, reason: str):
+    """Sign the browser out and say the same to everybody; the reason goes to the log.
+
+    Not a redirect to /login: with AUTH_METHOD=oidc it leads to the provider and straight back here.
+    """
+    session.pop("oidc_next", None)
+    end_portal_sign_in()
+    _remember_id_token(token)
+    log_event("auth.login_failed", reason="sso_refused", auth_method="oidc")
+    current_app.logger.warning("OIDC callback: refused, reason=%s, sub=%s", reason, sanitize_log_value(subject))
+    return render_template("auth/sso_refused.html", can_switch_account=_portal_sign_out_reaches_provider()), 403
 
 
 def _finalize_login_after_verification(user: User, *, log_auth_method: str):
@@ -186,7 +297,7 @@ def _finalize_login_after_verification(user: User, *, log_auth_method: str):
     from app.telemetry.otel_setup import business_span
 
     with business_span("auth.login", user_id=user.id, auth_method=log_auth_method):
-        login_user(user, remember=True)
+        sign_in_user(user)
 
         if not user.roles and user.role:
             from app.utils.role_migration import migrate_single_user
@@ -380,8 +491,6 @@ def login():
         return redirect(url_for("main.dashboard"))
 
     if request.method == "GET":
-        from app.utils.client_portal_session import get_active_native_client_portal_id
-
         if get_active_native_client_portal_id():
             return redirect(url_for("client_portal.dashboard"))
 
@@ -418,8 +527,6 @@ def login():
         try:
             username = request.form.get("username", "").strip().lower()
             password = request.form.get("password", "")
-            from app.utils.error_handling import sanitize_log_value
-
             current_app.logger.info(
                 "POST /login (username=%s, auth_method=%s) from %s",
                 sanitize_log_value(username or "<empty>"),
@@ -755,7 +862,7 @@ def two_factor():
         # Success: finalize login
         session.pop("pre_2fa_user_id", None)
         next_page = session.pop("pre_2fa_next", None)
-        login_user(user, remember=True)
+        sign_in_user(user)
         log_event("auth.login_2fa", user_id=user.id)
 
         return redirect(_resolve_post_login_url(user, next_page))
@@ -884,25 +991,7 @@ def logout():
         current_app.logger.warning("Failed to normalize AUTH_METHOD; defaulting to local", exc_info=True)
         auth_method = "local"
 
-    # Backwards compatibility: older versions stored the full id_token in the cookie session.
-    # Keep it for RP-initiated logout if present, but don't continue storing it.
-    id_token = session.pop("oidc_id_token", None)
-
-    # New approach: store only a small reference key in the cookie session and keep the
-    # full id_token server-side (Redis/in-memory cache) to avoid oversized session cookies.
-    id_token_key = session.pop("oidc_id_token_key", None)
-    if id_token_key:
-        try:
-            cache = get_cache()
-            cache_key = f"oidc:id_token:{id_token_key}"
-            cached = cache.get(cache_key)
-            # Prefer cached token when available; otherwise fall back to legacy value.
-            if cached:
-                id_token = cached
-            # Best-effort cleanup: token should not linger after logout.
-            cache.delete(cache_key)
-        except Exception:
-            current_app.logger.debug("OIDC id_token cache cleanup on logout failed", exc_info=True)
+    id_token = _take_id_token()
     is_portal_user = getattr(current_user, "portal_only", False) or getattr(
         current_user, "is_client_portal_user", False
     )
@@ -920,22 +1009,9 @@ def logout():
         # Only perform RP-Initiated Logout if OIDC_POST_LOGOUT_REDIRECT_URI is explicitly configured
         post_logout = getattr(Config, "OIDC_POST_LOGOUT_REDIRECT_URI", None)
         if post_logout:
-            client = oauth.create_client("oidc")
-            if client:
-                try:
-                    # Build end-session URL if provider supports it
-                    metadata = client.load_server_metadata()
-                    end_session_endpoint = metadata.get("end_session_endpoint") or metadata.get("revocation_endpoint")
-                    if end_session_endpoint:
-                        params = {}
-                        if id_token:
-                            params["id_token_hint"] = id_token
-                        params["post_logout_redirect_uri"] = post_logout
-                        from urllib.parse import urlencode
-
-                        return redirect(f"{end_session_endpoint}?{urlencode(params)}")
-                except Exception:
-                    current_app.logger.debug("OIDC end-session redirect failed", exc_info=True)
+            provider_url = _provider_sign_out_url(id_token, post_logout)
+            if provider_url:
+                return redirect(provider_url)
 
     if is_portal_user:
         return redirect(url_for("client_portal.login"))
@@ -1120,6 +1196,8 @@ def change_password():
 
         try:
             db.session.commit()
+            # The new password ended the sign-ins to the portal, this one included
+            record_user_sign_in(current_app, current_user)
             current_app.logger.info("User '%s' changed password", current_user.username)
             flash(_("Password changed successfully. You can now continue."), "success")
             return redirect(url_for("main.dashboard"))
@@ -1407,7 +1485,7 @@ def oidc_callback():
             token_info = {
                 k: (v[:20] + "..." if isinstance(v, str) and len(v) > 20 else v)
                 for k, v in token.items()
-                if k not in ["access_token", "id_token", "refresh_token"]
+                if k not in ["access_token", "id_token", "refresh_token", "userinfo"]
             }
             current_app.logger.debug("OIDC callback: Token info: %s", token_info)
 
@@ -1455,6 +1533,7 @@ def oidc_callback():
         # Fetch userinfo endpoint as fallback or supplement
         userinfo = {}
         userinfo_fetched = False
+        userinfo_failed = False
         try:
             current_app.logger.info("OIDC callback: Fetching userinfo endpoint")
             fetched = client.userinfo(token=token)
@@ -1472,6 +1551,7 @@ def oidc_callback():
                 current_app.logger.warning("OIDC callback: userinfo endpoint returned None/empty")
         except Exception as e:
             current_app.logger.error("OIDC callback: Failed to fetch userinfo: %s - %s", type(e).__name__, str(e))
+            userinfo_failed = True
 
         # Resolve fields from claims/userinfo
         issuer = (claims.get("iss") or userinfo.get("iss") or "").strip()
@@ -1541,6 +1621,25 @@ def oidc_callback():
             )
             return redirect(url_for("auth.login"))
 
+        # A client gets its portal and no user account, so this comes before any account is created or linked
+        try:
+            known_groups = groups if isinstance(groups, (list, tuple)) else []
+            decision = ClientSsoService().decide(
+                issuer=issuer,
+                subject=sub,
+                groups=None if userinfo_failed else known_groups,
+                email=email,
+                name=full_name,
+            )
+        except Exception:
+            current_app.logger.exception("OIDC callback: could not tell clients from users")
+            db.session.rollback()
+            decision = SsoDecision(reason="the check failed")
+        if decision.person is not None:
+            return _sign_client_in(decision.person, token, sub)
+        if not decision.is_user:
+            return _refuse_sso(token, sub, decision.reason)
+
         # Determine a fallback username if not provided
         if not username:
             if email and "@" in email:
@@ -1565,6 +1664,8 @@ def oidc_callback():
         )
         if not provision.user:
             reason = provision.error or "provision_failed"
+            if oidc_access_is_limited():
+                return _refuse_sso(token, sub, reason)
             current_app.logger.info("OIDC callback redirect to login: reason=%s", reason)
             flash(_(provision.error_flash or "Authentication failed."), "error")
             return redirect(url_for("auth.login"))
@@ -1631,42 +1732,18 @@ def oidc_callback():
 
         # Check if user is active
         if not user.is_active:
+            if oidc_access_is_limited():
+                return _refuse_sso(token, sub, f"user account is disabled, user_id={user.id}")
             current_app.logger.info("OIDC callback redirect to login: reason=user_inactive")
             flash(_("Account is disabled. Please contact an administrator."), "error")
             return redirect(url_for("auth.login"))
 
-        # Persist id_token for possible end-session
-        try:
-            if isinstance(token, dict) and token.get("id_token"):
-                # IMPORTANT: Don't store the full id_token in the cookie session.
-                # It can be large (e.g., groups claim), which can overflow cookie limits
-                # and cause login loops (session dropped/truncated by the browser).
-                import secrets
-
-                id_token = token.get("id_token")
-                key = secrets.token_urlsafe(24)
-                cache_key = f"oidc:id_token:{key}"
-                try:
-                    ttl = int(
-                        getattr(current_app.config.get("PERMANENT_SESSION_LIFETIME"), "total_seconds", lambda: 86400)()
-                    )
-                except Exception:
-                    # Expected when PERMANENT_SESSION_LIFETIME is missing or not a timedelta.
-                    current_app.logger.debug("OIDC id_token cache TTL defaulted to 86400", exc_info=True)
-                    ttl = 86400
-
-                cache = get_cache()
-                cache.set(cache_key, id_token, ttl=ttl)
-                session["oidc_id_token_key"] = key
-                # Backwards compatibility cleanup
-                session.pop("oidc_id_token", None)
-        except Exception:
-            current_app.logger.debug("Could not cache OIDC id_token server-side", exc_info=True)
+        _remember_id_token(token)
 
         from app.telemetry.otel_setup import business_span
 
         with business_span("auth.login", user_id=user.id, auth_method="oidc"):
-            login_user(user, remember=True)
+            sign_in_user(user)
 
             # Auto-migrate user from legacy role to new role system if needed
             if not user.roles and user.role:

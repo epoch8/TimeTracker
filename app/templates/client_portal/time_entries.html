@@ -1,5 +1,5 @@
 {% extends "client_portal/base.html" %}
-{% from "components/ui.html" import page_header %}
+{% from "components/ui.html" import page_header, pagination_nav %}
 
 {% block title %}{{ _('Time Entries') }} - {{ _('Client Portal') }}{% endblock %}
 
@@ -16,6 +16,13 @@
     breadcrumbs=breadcrumbs
 ) }}
 
+{% if portal_time_view != 'all' %}
+<p class="mb-6 text-sm text-text-muted-light dark:text-text-muted-dark">
+    <i class="fas fa-info-circle mr-1"></i>{{ _('These are the hours billed in your issued invoices.') }}
+    {% if portal_time_view == 'summary' %}{{ _('They are shown by month, so a period covers whole months.') }}{% endif %}
+</p>
+{% endif %}
+
 <!-- Enhanced Filters -->
 <div class="bg-card-light dark:bg-card-dark border border-border-light dark:border-border-dark p-6 rounded-xl shadow-lg mb-6">
     <form method="GET" class="grid grid-cols-1 md:grid-cols-4 gap-4">
@@ -25,8 +32,8 @@
             </label>
             <select name="project_id" id="project_id" class="w-full px-4 py-2.5 bg-background-light dark:bg-background-dark border border-border-light dark:border-border-dark rounded-lg text-text-light dark:text-text-dark focus:ring-2 focus:ring-primary focus:border-primary transition-all">
                 <option value="">{{ _('All Projects') }}</option>
-                {% for project in projects %}
-                <option value="{{ project.id }}" {% if selected_project_id == project.id %}selected{% endif %}>{{ project.name }}</option>
+                {% for project_id, project_name in projects %}
+                <option value="{{ project_id }}" {% if selected_project_id == project_id %}selected{% endif %}>{{ project_name }}</option>
                 {% endfor %}
             </select>
         </div>
@@ -56,107 +63,31 @@
 {% if time_entries %}
 <div class="bg-card-light dark:bg-card-dark border border-border-light dark:border-border-dark rounded-xl shadow-lg overflow-hidden">
     <div class="overflow-x-auto">
-        <table class="w-full">
-            <thead class="bg-background-light dark:bg-background-dark border-b-2 border-border-light dark:border-border-dark">
-                <tr>
-                    <th class="text-left py-4 px-6 text-sm font-semibold text-text-muted-light dark:text-text-muted-dark">{{ _('Date') }}</th>
-                    <th class="text-left py-4 px-6 text-sm font-semibold text-text-muted-light dark:text-text-muted-dark">{{ _('Project') }}</th>
-                    <th class="text-left py-4 px-6 text-sm font-semibold text-text-muted-light dark:text-text-muted-dark">{{ _('User') }}</th>
-                    <th class="text-left py-4 px-6 text-sm font-semibold text-text-muted-light dark:text-text-muted-dark">{{ _('Time') }}</th>
-                    <th class="text-left py-4 px-6 text-sm font-semibold text-text-muted-light dark:text-text-muted-dark">{{ _('Duration') }}</th>
-                    <th class="text-left py-4 px-6 text-sm font-semibold text-text-muted-light dark:text-text-muted-dark">{{ _('Description') }}</th>
-                </tr>
-            </thead>
-            <tbody class="divide-y divide-border-light dark:divide-border-dark">
-                {% for entry in time_entries %}
-                <tr class="hover:bg-background-light dark:hover:bg-background-dark transition-colors">
-                    <td class="py-4 px-6">
-                        <div class="text-sm font-medium text-text-light dark:text-text-dark">
-                            {{ entry.start_time|user_date }}
-                        </div>
-                        <div class="text-xs text-text-muted-light dark:text-text-muted-dark">
-                            {{ entry.start_time|user_date }}
-                        </div>
-                    </td>
-                    <td class="py-4 px-6">
-                        <div class="flex items-center space-x-2">
-                            <i class="fas fa-folder text-primary text-sm"></i>
-                            <span class="text-sm text-text-light dark:text-text-dark">
-                                {% if entry.project %}
-                                    {{ entry.project.name }}
-                                {% elif entry.client %}
-                                    {{ entry.client.name }} <span class="text-xs text-text-muted-light dark:text-text-muted-dark">({{ _('Direct') }})</span>
-                                {% else %}
-                                    <span class="text-text-muted-light dark:text-text-muted-dark">{{ _('N/A') }}</span>
-                                {% endif %}
-                            </span>
-                        </div>
-                    </td>
-                    <td class="py-4 px-6">
-                        <div class="flex items-center space-x-2">
-                            <div class="w-7 h-7 bg-primary/10 rounded-full flex items-center justify-center">
-                                <i class="fas fa-user text-primary text-xs"></i>
-                            </div>
-                            <span class="text-sm text-text-light dark:text-text-dark">
-                                {{ entry.user.display_name if entry.user else _('N/A') }}
-                            </span>
-                        </div>
-                    </td>
-                    <td class="py-4 px-6">
-                        <div class="flex items-center space-x-3 text-sm">
-                            <div class="flex items-center space-x-1">
-                                <i class="fas fa-play-circle text-green-500 text-xs"></i>
-                                <span class="text-text-light dark:text-text-dark font-medium">{{ entry.start_time|user_time }}</span>
-                            </div>
-                            {% if entry.end_time %}
-                            <span class="text-text-muted-light dark:text-text-muted-dark">→</span>
-                            <div class="flex items-center space-x-1">
-                                <i class="fas fa-stop-circle text-red-500 text-xs"></i>
-                                <span class="text-text-light dark:text-text-dark font-medium">{{ entry.end_time|user_time }}</span>
-                            </div>
-                            {% endif %}
-                        </div>
-                    </td>
-                    <td class="py-4 px-6">
-                        <span class="inline-flex items-center px-3 py-1.5 rounded-full text-sm font-semibold bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400">
-                            <i class="fas fa-clock mr-1.5 text-xs"></i>
-                            {{ "%.2f"|format(entry.duration_hours) }}h
-                        </span>
-                    </td>
-                    <td class="py-4 px-6">
-                        <p class="text-sm text-text-light dark:text-text-dark max-w-md line-clamp-2" title="{{ entry.description or '-' }}">
-                            {% if entry.description %}
-                                {{ entry.description }}
-                            {% else %}
-                                <span class="text-text-muted-light dark:text-text-muted-dark italic">-</span>
-                            {% endif %}
-                        </p>
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
+        {% with rows = time_entries %}{% include 'client_portal/_time_table.html' %}{% endwith %}
     </div>
 
     <!-- Summary Footer -->
     <div class="bg-background-light dark:bg-background-dark border-t border-border-light dark:border-border-dark px-6 py-4">
         <div class="flex flex-wrap items-center justify-between gap-4">
             <div class="flex items-center space-x-6">
+                {% if portal_time_view != 'summary' %}
                 <div class="flex items-center space-x-2">
                     <i class="fas fa-list text-primary"></i>
                     <span class="text-sm font-medium text-text-light dark:text-text-dark">
-                        {{ _('Total entries') }}: <span class="font-bold">{{ time_entries|length }}</span>
+                        {{ _('Total entries') }}: <span class="font-bold">{{ total_entries }}</span>
                     </span>
                 </div>
+                {% endif %}
                 <div class="flex items-center space-x-2">
                     <i class="fas fa-clock text-green-500"></i>
                     <span class="text-sm font-medium text-text-light dark:text-text-dark">
-                        {{ _('Total hours') }}: <span class="font-bold text-green-600 dark:text-green-400">{{ "%.2f"|format(time_entries|sum(attribute='duration_hours')) }}h</span>
+                        {{ _('Total hours') }}: <span class="font-bold text-green-600 dark:text-green-400">{{ "%.2f"|format(total_hours) }}h</span>
                     </span>
                 </div>
             </div>
         </div>
     </div>
+    {{ pagination_nav(pagination, 'client_portal.time_entries', url_params={'project_id': selected_project_id, 'date_from': date_from, 'date_to': date_to}) }}
 </div>
 {% else %}
 <div class="bg-card-light dark:bg-card-dark border border-border-light dark:border-border-dark rounded-xl shadow-lg p-12">
@@ -169,7 +100,7 @@
             {% if selected_project_id or date_from or date_to %}
             {{ _('No time entries match your current filters. Try adjusting your filter criteria.') }}
             {% else %}
-            {{ _('There are no time entries available at this time. Time entries will appear here once they are logged for your projects.') }}
+            {{ _('There are no time entries available at this time. Time entries will appear here once they are logged for your projects.') if portal_time_view == 'all' else _('Hours will appear here once they are in an issued invoice.') }}
             {% endif %}
         </p>
         {% if selected_project_id or date_from or date_to %}

@@ -23,6 +23,15 @@ def disable_audit_logging_for_client_portal_tests(monkeypatch):
     monkeypatch.setattr("app.utils.audit.check_audit_table_exists", lambda force_check=False: False)
 
 
+@pytest.fixture
+def test_client(test_client):
+    """The portal of the client is open; users with portal access can't enter a closed one."""
+    test_client.portal_enabled = True
+    db.session.commit()
+    db.session.refresh(test_client)
+    return test_client
+
+
 def set_client_portal_access(user, client_id=None, enabled=True, portal_only=False):
     User.query.filter_by(id=user.id).update(
         {
@@ -211,6 +220,7 @@ class TestClientPortalUserModel:
                 created_by=user.id,
                 total_amount=Decimal("200.00"),
             )
+            invoice1.status = invoice2.status = "sent"
             db.session.add_all([invoice1, invoice2])
             # Use safe_commit_with_retry to handle database locks
             safe_commit_with_retry()
@@ -441,6 +451,7 @@ class TestClientPortalRoutes:
                 created_by=user.id,
                 total_amount=Decimal("100.00"),
             )
+            invoice.status = "sent"
             db.session.add(invoice)
             # Use safe_commit_with_retry to handle database locks from audit logging
             safe_commit_with_retry()
@@ -688,6 +699,7 @@ class TestPortalOnlyAccess:
             user.set_password("password123")
             db.session.commit()
             username = user.username
+        db.session.expire_all()  # the login below reuses this session, which still holds the user without portal_only
 
         client.post(
             "/login",
@@ -799,6 +811,7 @@ class TestUnifiedClientPortalLogin:
             user.set_password("password123")
             db.session.commit()
             username = user.username
+        db.session.expire_all()  # the login below reuses this session, which still holds the user without portal_only
 
         client.post(
             "/login",
@@ -873,10 +886,8 @@ class TestNativeClientPortalSessionContainment:
             test_client.portal_username = "portalclient"
             test_client.set_portal_password("password123")
             db.session.commit()
-            client_id = test_client.id
 
-        with client.session_transaction() as sess:
-            sess["client_portal_id"] = client_id
+        self._login_native_client(client)
 
         resp = client.get("/login", follow_redirects=False)
         assert resp.status_code in (302, 303)

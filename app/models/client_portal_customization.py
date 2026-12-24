@@ -6,6 +6,7 @@ Allows branding and customization of the client portal
 from datetime import datetime
 
 from app import db
+from app.constants import CLIENT_PORTAL_SECTIONS
 
 
 class ClientPortalCustomization(db.Model):
@@ -40,11 +41,22 @@ class ClientPortalCustomization(db.Model):
     portal_description = db.Column(db.Text, nullable=True)
     welcome_message = db.Column(db.Text, nullable=True)
 
-    # Features
-    show_projects = db.Column(db.Boolean, default=True, nullable=False)
-    show_invoices = db.Column(db.Boolean, default=True, nullable=False)
-    show_time_entries = db.Column(db.Boolean, default=True, nullable=False)
-    show_quotes = db.Column(db.Boolean, default=True, nullable=False)
+    # Sections of the portal, one column for each of CLIENT_PORTAL_SECTIONS.
+    # NULL: nobody chose, CLIENT_PORTAL_DEFAULT_SECTIONS decides. Read them with client_visibility.portal_sections()
+    show_projects = db.Column(db.Boolean, nullable=True)
+    show_invoices = db.Column(db.Boolean, nullable=True)
+    show_time_entries = db.Column(db.Boolean, nullable=True)
+    show_approvals = db.Column(db.Boolean, nullable=True)
+    show_issues = db.Column(db.Boolean, nullable=True)
+    show_prepayment = db.Column(db.Boolean, nullable=True)
+    show_notifications = db.Column(db.Boolean, nullable=True)
+    show_messages = db.Column(db.Boolean, nullable=True)
+    show_quotes = db.Column(db.Boolean, nullable=True)
+    show_documents = db.Column(db.Boolean, nullable=True)
+    show_reports = db.Column(db.Boolean, nullable=True)
+    show_activity = db.Column(db.Boolean, nullable=True)
+    # One of CLIENT_PORTAL_TIME_DETAILS; NULL: CLIENT_PORTAL_DEFAULT_TIME_DETAIL decides
+    time_detail = db.Column(db.String(20), nullable=True)
 
     # Navigation
     custom_navigation_items = db.Column(db.JSON, nullable=True)  # Custom menu items
@@ -54,7 +66,9 @@ class ClientPortalCustomization(db.Model):
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
     # Relationships
-    client = db.relationship("Client", backref=db.backref("portal_customization", uselist=False))
+    client = db.relationship(
+        "Client", backref=db.backref("portal_customization", uselist=False, cascade="all, delete-orphan")
+    )
 
     def __repr__(self):
         return f"<ClientPortalCustomization client={self.client_id}>"
@@ -77,10 +91,8 @@ class ClientPortalCustomization(db.Model):
             "portal_title": self.portal_title,
             "portal_description": self.portal_description,
             "welcome_message": self.welcome_message,
-            "show_projects": self.show_projects,
-            "show_invoices": self.show_invoices,
-            "show_time_entries": self.show_time_entries,
-            "show_quotes": self.show_quotes,
+            **{f"show_{name}": getattr(self, f"show_{name}") for name in CLIENT_PORTAL_SECTIONS},
+            "time_detail": self.time_detail,
             "custom_navigation_items": self.custom_navigation_items,
         }
 

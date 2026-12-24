@@ -70,7 +70,7 @@
                             {% else %}bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-200{% endif %}">
                             {{ issue.priority_display }}
                         </span>
-                        {% if issue.project %}
+                        {% if issue.project and 'projects' in portal_sections %}
                         <span class="text-sm text-text-muted-light dark:text-text-muted-dark">
                             <i class="fas fa-folder-open mr-1"></i>{{ issue.project.name }}
                         </span>

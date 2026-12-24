@@ -34,6 +34,9 @@
         </div>
     </div>
 
+    {# The project, the task, the day and the hours are what the client approves. The times, the comment and the
+       names only for a client that sees every entry elsewhere too #}
+    {% set shows_entry = portal_time_view in ['all', 'detailed'] %}
     {% if approval.time_entry %}
     <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
         <div>
@@ -56,6 +59,7 @@
             <p class="font-medium">{{ "%.2f"|format(approval.time_entry.duration_hours) }} {{ _('hours') }}</p>
         </div>
 
+        {% if shows_entry %}
         <div>
             <h3 class="text-sm font-medium text-text-muted-light dark:text-text-muted-dark mb-2">{{ _('Start Time') }}</h3>
             <p class="font-medium">{{ approval.time_entry.start_time|user_time if approval.time_entry.start_time else _('N/A') }}</p>
@@ -65,6 +69,7 @@
             <h3 class="text-sm font-medium text-text-muted-light dark:text-text-muted-dark mb-2">{{ _('End Time') }}</h3>
             <p class="font-medium">{{ approval.time_entry.end_time|user_time if approval.time_entry.end_time else _('N/A') }}</p>
         </div>
+        {% endif %}
 
         {% if approval.time_entry.billable %}
         <div>
@@ -76,14 +81,14 @@
         {% endif %}
     </div>
 
-    {% if approval.time_entry.notes %}
+    {% if approval.time_entry.notes and shows_entry %}
     <div class="mb-6">
         <h3 class="text-sm font-medium text-text-muted-light dark:text-text-muted-dark mb-2">{{ _('Notes') }}</h3>
         <div class="prose prose-sm dark:prose-invert max-w-none bg-background-light dark:bg-background-dark p-4 rounded-lg">{{ approval.time_entry.notes | markdown | safe }}</div>
     </div>
     {% endif %}
 
-    {% if approval.time_entry.tags %}
+    {% if approval.time_entry.tags and portal_time_view == 'all' %}
     <div class="mb-6">
         <h3 class="text-sm font-medium text-text-muted-light dark:text-text-muted-dark mb-2">{{ _('Tags') }}</h3>
         <div class="flex flex-wrap gap-2">
@@ -125,7 +130,7 @@
     <div class="pt-6 border-t border-border-light dark:border-border-dark">
         <div class="text-sm text-text-muted-light dark:text-text-muted-dark">
             <p><strong>{{ _('Requested on') }}:</strong> {{ approval.requested_at|user_datetime if approval.requested_at else _('N/A') }}</p>
-            {% if approval.requester %}
+            {% if approval.requester and shows_entry %}
             <p><strong>{{ _('Requested by') }}:</strong> {{ approval.requester.username if approval.requester else _('N/A') }}</p>
             {% endif %}
         </div>
