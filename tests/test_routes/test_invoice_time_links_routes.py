@@ -661,6 +661,36 @@ def test_a_payment_does_not_bring_back_a_cancelled_invoice(client, user, billing
     assert picker == {e.id for e in billing["entries"]}
 
 
+@pytest.mark.integration
+def test_hours_of_an_overpaid_invoice_are_not_unpaid(authenticated_client, user, billing):
+    """The client sent more than the invoice asks for: its hours are paid, on the report and in its export"""
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    from app.services import PaymentService
+
+    inv = _bill(billing, user, "INV-LINK-OVERPAID")
+    dates = "start_date=2026-10-01&end_date=2026-10-31"
+
+    def unpaid_hours():
+        report = authenticated_client.get(f"/reports/unpaid-hours?format=json&{dates}").get_json()
+        workbook = load_workbook(BytesIO(authenticated_client.get(f"/reports/unpaid-hours/export/excel?{dates}").data))
+        exported = any(
+            "Route Links Project" in str(cell)
+            for sheet in workbook
+            for row in sheet.iter_rows(values_only=True)
+            for cell in row
+        )
+        return report["summary"]["total_unpaid_hours"], exported
+
+    assert unpaid_hours() == (4.0, True)
+    result = PaymentService().create_payment(inv.id, inv.total_amount + 100, datetime(2026, 11, 2).date(), user.id)
+    assert result["success"]
+    assert db.session.get(Invoice, inv.id).payment_status == "overpaid"
+    assert unpaid_hours() == (0.0, False)
+
+
 def test_a_draft_paid_in_full_by_a_bulk_status_change_bills_its_hours(client, user, billing):
     from app.models import Payment
 

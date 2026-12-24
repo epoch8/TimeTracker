@@ -309,6 +309,32 @@ curl -X POST "https://your-domain.com/api/v1/clients/42/invoice-unbilled" \
 
 ---
 
+### Payments
+
+#### `read:payments`
+**Grants**: List and view the payments of the invoices the user can access
+
+**Endpoints**:
+- `GET /api/v1/payments` — List payments (optional `invoice_id`)
+- `GET /api/v1/payments/{id}` — Get payment by id
+
+**Use Cases**:
+- Bookkeeping exports
+- Integrations that check whether an invoice is paid
+
+#### `write:payments`
+**Grants**: Record, correct, and delete payments
+
+**Endpoints**:
+- `POST /api/v1/payments` — Record a payment, in the currency of its invoice
+- `PUT` / `PATCH /api/v1/payments/{id}` — Correct a payment
+- `DELETE /api/v1/payments/{id}` — Delete a payment
+
+**Use Cases**:
+- Recording payments from a bank or an accounting system
+
+---
+
 ### Reports
 
 #### `read:reports`
@@ -639,6 +665,8 @@ curl -X POST https://your-domain.com/api/v1/projects \
 | `write:clients` | ✅ | ✅ | ❌ | Manage clients |
 | `read:quotes` | ✅ | ❌ | ❌ | View quotes |
 | `write:quotes` | ✅ | ✅ | ❌ | Manage quotes |
+| `read:payments` | ✅ | ❌ | ❌ | View payments |
+| `write:payments` | ✅ | ✅ | ❌ | Manage payments |
 | `read:reports` | ✅ | ❌ | ❌ | View own reports |
 | `read:users` | ✅ | ❌ | Partial | `/users/me` for all, `/users` admin only |
 | `admin:all` | ✅ | ✅ | ✅ | Full access |

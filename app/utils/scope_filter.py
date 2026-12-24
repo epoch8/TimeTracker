@@ -1,6 +1,6 @@
 """Scope filtering: restrict data to assigned clients/projects (subcontractors, client portal users)."""
 
-from typing import Set, Tuple
+from typing import Any, Iterable, Optional, Set, Tuple
 
 from flask_login import current_user
 
@@ -85,6 +85,29 @@ def user_can_access_project(user, project_id):
     if allowed is None:
         return True
     return project_id in allowed
+
+
+def projects_with_hidden_rates(user: Any, project_ids: Iterable[Optional[int]]) -> Set[int]:
+    """Return those of the projects whose amounts for hours must not be shown to user.
+
+    An amount divided by its hours is a rate, so once somebody has a rate of their own on a project,
+    its amounts are for those who may open the project's rates page.
+    """
+    from app.models import RateOverride
+
+    allowed = user.get_allowed_project_ids() if user else []
+    if allowed is None:
+        return set()
+    closed = {project_id for project_id in project_ids if project_id} - set(allowed)
+    if not closed:
+        return set()
+    personal = RateOverride.query.filter(RateOverride.project_id.in_(closed), RateOverride.user_id.isnot(None))
+    return {row.project_id for row in personal.with_entities(RateOverride.project_id).distinct()}
+
+
+def user_can_see_personal_rates(user: Any, project_id: Optional[int]) -> bool:
+    """Return True if amounts for hours on the project may be shown to user."""
+    return not projects_with_hidden_rates(user, [project_id])
 
 
 def get_active_clients_for_user(user, *, status="active"):

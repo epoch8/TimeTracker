@@ -58,6 +58,9 @@
 </div>
 
 <div class="bg-card-light dark:bg-card-dark p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm">
+    {% if summary and summary.amounts_hidden %}
+    <p class="mb-4 text-sm text-text-muted-light dark:text-text-muted-dark">{{ _('Some amounts are not shown: you do not have access to the rates of those projects.') }}</p>
+    {% endif %}
     <table class="w-full text-left responsive-cards">
         <thead>
             <tr>
@@ -73,7 +76,7 @@
                 <td class="p-2" data-label="Project">{{ project.name }}</td>
                 <td class="p-2" data-label="Total Hours">{{ "%.2f"|format(project.total_hours) }}</td>
                 <td class="p-2" data-label="Billable Hours">{{ "%.2f"|format(project.billable_hours) }}</td>
-                <td class="p-2" data-label="Billable Amount">{{ "%.2f"|format(project.billable_amount) }}</td>
+                <td class="p-2" data-label="Billable Amount">{{ "%.2f"|format(project.billable_amount) if project.billable_amount is not none else "-" }}</td>
             </tr>
             {% else %}
             <tr>

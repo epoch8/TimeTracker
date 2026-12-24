@@ -6,10 +6,11 @@ keeps getting EUR invoices while the global default stays e.g. USD.
 """
 
 import re
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from app import db
 
+CENT = Decimal("0.01")
 _CODE = re.compile(r"^[A-Z]{3}$")
 _COMMON = ("EUR", "USD", "GBP", "CHF")
 
@@ -72,6 +73,11 @@ def default_currencies_by_client(settings):
         if normalize_currency_code(code):
             out[cid] = code
     return out
+
+
+def round_money(amount: Decimal) -> Decimal:
+    """Round to the cent, half up: how the database stores the amounts of an invoice."""
+    return amount.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def sum_by_currency(invoices, amounts, currency_of=lambda invoice: invoice.currency_code):

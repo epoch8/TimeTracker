@@ -38243,3 +38243,88 @@ msgstr "No open invoice balances."
 #: app/templates/budget/project_detail.html:77
 msgid "Project costs in other currencies are not included:"
 msgstr "Project costs in other currencies are not included:"
+
+#: app/services/credit_note_service.py
+msgid "This invoice is cancelled, so it cannot be credited in full."
+msgstr "This invoice is cancelled, so it cannot be credited in full."
+
+#: app/services/credit_note_service.py
+msgid "This invoice already has a credit note. Credit the rest with a note for a fixed amount."
+msgstr "This invoice already has a credit note. Credit the rest with a note for a fixed amount."
+
+#: app/services/credit_note_service.py
+msgid "The total of this invoice is less than zero, so it cannot be credited in full."
+msgstr "The total of this invoice is less than zero, so it cannot be credited in full."
+
+#: app/services/payment_service.py:88
+#, python-format
+msgid "The invoice is in %(invoice)s and the payment is in %(payment)s. Correct the invoice into %(payment)s and check its prices; or record the amount in %(invoice)s and mention %(payment)s in the notes."
+msgstr "The invoice is in %(invoice)s and the payment is in %(payment)s. Correct the invoice into %(payment)s and check its prices; or record the amount in %(invoice)s and mention %(payment)s in the notes."
+
+#: app/services/payment_service.py:217
+#, python-format
+msgid "Received %(amount)s %(payment)s, the invoice is in %(invoice)s: not counted"
+msgstr "Received %(amount)s %(payment)s, the invoice is in %(invoice)s: not counted"
+
+#: app/routes/invoices.py:1102
+msgid "Amounts were not converted. Check the prices"
+msgstr "Amounts were not converted. Check the prices"
+
+#: app/templates/payments/create.html:78
+msgid "Same as the invoice"
+msgstr "Same as the invoice"
+
+#: app/templates/payments/list.html:166
+msgid "Other currency, not counted"
+msgstr "Other currency, not counted"
+
+#: app/routes/payments.py:59
+#, python-format
+msgid "Skipped %(num)d payment: not in the currency of the invoice"
+msgid_plural "Skipped %(num)d payments: not in the currency of the invoice"
+msgstr[0] "Skipped %(num)d payment: not in the currency of the invoice"
+msgstr[1] "Skipped %(num)d payments: not in the currency of the invoice"
+
+#: app/templates/payments/edit.html:50
+#, python-format
+msgid "The invoice is in %(currency)s: to count this payment, enter its amount in %(currency)s"
+msgstr "The invoice is in %(currency)s: to count this payment, enter its amount in %(currency)s"
+
+#: app/services/invoice_service.py:832
+msgid "The invoice has completed payments, so its currency cannot change. Delete them or set them to pending first."
+msgstr "The invoice has completed payments, so its currency cannot change. Delete them or set them to pending first."
+
+#: app/services/credit_note_service.py:233
+msgid "A credit note for a draft invoice cannot be issued"
+msgstr "A credit note for a draft invoice cannot be issued"
+
+#: app/services/payment_service.py:513
+#, python-format
+msgid "The provider took %(taken)s, but the payment is recorded as %(recorded)s. Return the money in your account at the provider, then change the status of this payment to refunded."
+msgstr "The provider took %(taken)s, but the payment is recorded as %(recorded)s. Return the money in your account at the provider, then change the status of this payment to refunded."
+
+#: app/routes/payments.py:68
+#, python-format
+msgid "%(num)d payment could not be changed. Please check server logs."
+msgid_plural "%(num)d payments could not be changed. Please check server logs."
+msgstr[0] "%(num)d payment could not be changed. Please check server logs."
+msgstr[1] "%(num)d payments could not be changed. Please check server logs."
+
+#: app/services/credit_note_service.py:254
+msgid "The amount of this credit note comes from the invoice lines. Delete it and create a new one."
+msgstr "The amount of this credit note comes from the invoice lines. Delete it and create a new one."
+
+#: app/services/payment_service.py:120
+msgid "The amount is too large"
+msgstr "The amount is too large"
+
+#: app/routes/payments.py:50
+#, python-format
+msgid "Skipped %(num)d payment (no permission)"
+msgid_plural "Skipped %(num)d payments (no permission)"
+msgstr[0] "Skipped %(num)d payment (no permission)"
+msgstr[1] "Skipped %(num)d payments (no permission)"
+
+#: app/templates/reports/project_report.html:62
+msgid "Some amounts are not shown: you do not have access to the rates of those projects."
+msgstr "Some amounts are not shown: you do not have access to the rates of those projects."

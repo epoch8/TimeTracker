@@ -41,6 +41,7 @@ from app.models import (
 from app.services import ProjectService
 from app.utils.db import safe_commit
 from app.utils.error_handling import DEFAULT_CLIENT_ERROR, client_error_payload, client_error_response, safe_log
+from app.utils.hour_rates import round_money
 from app.utils.permissions import admin_or_permission_required, permission_required
 from app.utils.posthog_funnels import (
     track_onboarding_first_project,
@@ -171,6 +172,9 @@ def list_projects():
     for key, value in client_custom_field.items():
         pagination_url_params[f"custom_field_{key}"] = value
 
+    with_budget = [project for project in result["projects"] if project.budget_amount]
+    budget_used = {key: round_money(used) for key, used in Project.budget_consumed_amounts(with_budget).items()}
+
     # Check if this is an AJAX request
     if request.headers.get("X-Requested-With") == "XMLHttpRequest":
         # Return only the projects list HTML for AJAX requests
@@ -180,6 +184,7 @@ def list_projects():
             render_template(
                 "projects/_projects_list.html",
                 projects=result["projects"],
+                budget_used=budget_used,
                 pagination=result["pagination"],
                 pagination_url_params=pagination_url_params,
                 favorite_project_ids=favorite_project_ids,
@@ -193,6 +198,7 @@ def list_projects():
     return render_template(
         "projects/list.html",
         projects=result["projects"],
+        budget_used=budget_used,
         pagination=result["pagination"],
         pagination_url_params=pagination_url_params,
         status=status or "all",  # Ensure status is always set
@@ -666,8 +672,8 @@ def view_project(project_id):
     # Precompute budget status for template (business rule: over/critical/warning/healthy)
     project = result["project"]
     budget_status = None
+    consumed = float(project.budget_consumed_amount or 0) if project.budget_amount else 0.0
     if project.budget_amount and float(project.budget_amount) > 0:
-        consumed = float(project.budget_consumed_amount or 0)
         budget_amt = float(project.budget_amount)
         pct = consumed / budget_amt * 100
         threshold = int(project.budget_threshold_percent or 80)
@@ -696,6 +702,7 @@ def view_project(project_id):
         link_templates_by_field=link_templates_by_field,
         attachments=attachments,
         budget_status=budget_status,
+        budget_used=consumed,
         milestones=Milestone.query.filter_by(project_id=project.id)
         .order_by(Milestone.due_date.asc().nullslast(), Milestone.name)
         .all(),
@@ -736,16 +743,13 @@ def project_dashboard(project_id):
         start_date = datetime.now() - timedelta(days=365)
 
     # === Budget vs Actual ===
+    consumed = project.budget_consumed_amount
     budget_data = {
         "budget_amount": float(project.budget_amount) if project.budget_amount else 0,
-        "consumed_amount": project.budget_consumed_amount,
-        "remaining_amount": float(project.budget_amount or 0) - project.budget_consumed_amount,
-        "percentage": (
-            round((project.budget_consumed_amount / float(project.budget_amount or 1)) * 100, 1)
-            if project.budget_amount
-            else 0
-        ),
-        "threshold_exceeded": project.budget_threshold_exceeded,
+        "consumed_amount": consumed,
+        "remaining_amount": float(project.budget_amount or 0) - consumed,
+        "percentage": (round((consumed / float(project.budget_amount or 1)) * 100, 1) if project.budget_amount else 0),
+        "threshold_exceeded": project.is_budget_threshold_exceeded_by(consumed),
         "estimated_hours": project.estimated_hours or 0,
         "actual_hours": project.actual_hours,
         "remaining_hours": (project.estimated_hours or 0) - project.actual_hours,

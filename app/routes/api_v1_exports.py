@@ -46,6 +46,7 @@ def export_payroll():
         start_date=start,
         end_date=end,
         user_id=user_id,
+        viewer=g.api_user,
         approved_only=approved_only,
         closed_only=closed_only,
         grouping=grouping,

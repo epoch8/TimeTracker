@@ -54,6 +54,10 @@ class PaymentStatus(Enum):
     OVERPAID = "overpaid"
 
 
+# Nothing is left to pay: use this, not "fully_paid", wherever an overpaid invoice must not look open
+SETTLED_PAYMENT_STATUSES = (PaymentStatus.FULLY_PAID.value, PaymentStatus.OVERPAID.value)
+
+
 class TaskStatus(Enum):
     """Task status values"""
 

@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from typing import List
 
 from app import db
 
@@ -78,6 +79,11 @@ class BudgetAlert(db.Model):
             query = query.filter_by(project_id=project_id)
 
         return query.order_by(cls.created_at.desc()).all()
+
+    @classmethod
+    def get_project_ids(cls) -> List[int]:
+        """Get the ids of the projects that have alerts"""
+        return [row.project_id for row in cls.query.with_entities(cls.project_id).distinct()]
 
     @classmethod
     def create_alert(cls, project_id, alert_type, budget_consumed_percent, budget_amount, consumed_amount):

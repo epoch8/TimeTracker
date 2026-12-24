@@ -18,7 +18,7 @@ The Budget Alerts & Forecasting feature provides comprehensive budget monitoring
 
 The system continuously monitors budget consumption for all active projects with defined budgets. Budget consumption is calculated based on:
 
-- **Billable Time Entries**: Hours worked multiplied by the project's hourly rate
+- **Billable Time Entries**: Hours worked multiplied by the rate an invoice would use for the entry: the person's own rate on the project for that date, then the project's rate for that date, the project's hourly rate, and the client's default rate. Each entry's hours are rounded to 0.01 h first, as on invoice lines
 - **Project Costs**: Direct expenses marked as billable (materials, travel, equipment, etc.), in the default currency from Settings. Costs in another currency are not converted or added; the project budget page lists them separately and `/api/budget/status/<project_id>` returns them as `costs_not_counted`
 
 ### 2. Budget Alerts
@@ -277,6 +277,8 @@ Get resource allocation analysis
 }
 ```
 
+`cost` uses each person's own rate; `hourly_rate` is the project's hourly rate.
+
 ### GET `/api/budget/cost-trends/<project_id>`
 Get cost trend analysis
 
@@ -467,7 +469,7 @@ scheduler.add_job(
 ### Access Control
 
 - **Admin Users**: Full access to all budget features for all projects
-- **Regular Users**: Access to budget information for projects they have worked on
+- **Regular Users**: Access to budget information for projects they have worked on. When somebody has a rate of their own on the project (Rates page), the user must also be able to open the project, because its amounts would show that rate. Without that, the budget API of the project returns `403`, its budget page redirects, and lists, totals and alerts leave the project out
 - **Budget Dashboard**: Available to all authenticated users
 - **Alert Acknowledgment**: Available to users with access to the project
 - **Manual Alert Checking**: Admin only
@@ -524,7 +526,7 @@ scheduler.add_job(
 ### Inaccurate Burn Rate Calculations
 
 - Ensure time entries have `billable` flag set correctly
-- Verify that project `hourly_rate` is set
+- Verify that a rate is set: the project's `hourly_rate`, a rate override on the project's Rates page, or the client's default rate
 - Check that time entries have `end_time` set (completed entries)
 - Review the analysis period (try different `days` values)
 

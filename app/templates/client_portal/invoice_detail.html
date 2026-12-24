@@ -35,7 +35,7 @@
             <p class="text-sm mb-1"><span class="font-medium">{{ _('Due Date') }}:</span> {{ invoice.due_date|format_date }}</p>
             <p class="text-sm mb-1"><span class="font-medium">{{ _('Status') }}:</span>
                 <span class="px-2 py-1 text-xs rounded-full
-                    {% if invoice.payment_status == 'fully_paid' %}bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200
+                    {% if invoice.is_settled %}bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200
                     {% elif invoice.is_overdue %}bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200
                     {% else %}bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200{% endif %}">
                     {{ invoice.payment_status|replace('_', ' ')|title }}
@@ -92,7 +92,7 @@
                     <span>{{ _('Total') }}:</span>
                     <span>{{ "%.2f"|format(invoice.total_amount) }} {{ invoice.currency_code }}</span>
                 </div>
-                {% if invoice.payment_status != 'fully_paid' %}
+                {% if not invoice.is_settled %}
                 <div class="flex justify-between text-sm text-red-600 pt-2">
                     <span>{{ _('Outstanding') }}:</span>
                     <span>{{ "%.2f"|format(invoice.outstanding_amount) }} {{ invoice.currency_code }}</span>
@@ -104,7 +104,7 @@
 
     <div class="mt-6 pt-6 border-t border-border-light dark:border-border-dark">
         <div class="flex flex-col sm:flex-row gap-4 justify-end">
-            {% if invoice.payment_status != 'fully_paid' %}
+            {% if not invoice.is_settled %}
             <a href="{{ url_for('client_portal.pay_invoice', invoice_id=invoice.id) }}"
                class="inline-flex items-center justify-center px-6 py-3 bg-primary-600 hover:bg-primary-700 text-white font-medium rounded-lg transition-colors">
                 <i class="fas fa-credit-card mr-2"></i>

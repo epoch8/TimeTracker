@@ -71,7 +71,12 @@ from app.utils.api_responses import (
 )
 from app.utils.error_handling import DEFAULT_CLIENT_ERROR, client_error_payload, client_error_response, safe_log
 from app.utils.quote_access import quote_list_scope_user_id
-from app.utils.scope_filter import apply_client_scope, apply_project_scope
+from app.utils.scope_filter import (
+    apply_client_scope,
+    apply_project_scope,
+    projects_with_hidden_rates,
+    user_can_see_personal_rates,
+)
 from app.utils.timezone import get_app_timezone, parse_local_datetime, utc_to_local
 
 api_v1_bp = Blueprint("api_v1", __name__, url_prefix="/api/v1")
@@ -761,6 +766,10 @@ def list_budget_alerts():
     if project_id:
         query = query.filter(BudgetAlert.project_id == project_id)
 
+    # An alert contains the amount for the hours on the project
+    hidden = projects_with_hidden_rates(g.api_user, BudgetAlert.get_project_ids())
+    query = query.filter(BudgetAlert.project_id.notin_(hidden))
+
     query = query.order_by(BudgetAlert.created_at.desc())
 
     pagination = query.paginate(page=page, per_page=per_page, error_out=False)
@@ -816,6 +825,8 @@ def acknowledge_budget_alert(alert_id):
     from sqlalchemy.orm import joinedload
 
     alert = BudgetAlert.query.options(joinedload(BudgetAlert.project)).filter_by(id=alert_id).first_or_404()
+    if not user_can_see_personal_rates(g.api_user, alert.project_id):
+        return forbidden_response("Access denied")
 
     alert.acknowledge(g.api_user.id)
     return jsonify({"message": "Alert acknowledged"})
@@ -3025,6 +3036,7 @@ def list_credit_notes():
                     "id": cn.id,
                     "invoice_id": cn.invoice_id,
                     "credit_number": cn.credit_number,
+                    "status": cn.status,
                     "amount": float(cn.amount),
                     "reason": cn.reason,
                     "created_by": cn.created_by,
@@ -3058,6 +3070,7 @@ def get_credit_note(cn_id):
                 "id": cn.id,
                 "invoice_id": cn.invoice_id,
                 "credit_number": cn.credit_number,
+                "status": cn.status,
                 "amount": float(cn.amount),
                 "reason": cn.reason,
                 "created_by": cn.created_by,
@@ -3070,7 +3083,7 @@ def get_credit_note(cn_id):
 @api_v1_bp.route("/credit-notes", methods=["POST"])
 @require_api_token("write:invoices")
 def create_credit_note():
-    """Create credit note"""
+    """Create a credit note: a draft, or issued at once with ``"issue": true``. Only an issued one reduces the debt."""
     from app.utils.api_object_auth import require_invoice_access
 
     data = request.get_json() or {}
@@ -3090,16 +3103,27 @@ def create_credit_note():
         amt = Decimal(str(data["amount"]))
     except Exception:
         return jsonify({"error": "Invalid amount"}), 400
-    from app.services.credit_note_service import CreditNoteService
+    from app.services.credit_note_service import CreditNoteError, CreditNoteService
 
-    cn = CreditNoteService.create_amount_credit(
-        inv,
-        g.api_user.id,
-        amt,
-        reason=data.get("reason"),
-        description=data.get("reason") or "Credit",
-        auto_issue=False,
-    )
+    issue = data.get("issue", False)
+    if not isinstance(issue, bool):
+        return validation_error_response({"issue": ["Must be true or false."]}, message="Invalid issue")
+    try:
+        amt = CreditNoteService.parse_amount(amt)
+    except CreditNoteError:
+        return validation_error_response({"amount": ["Invalid value."]}, message="Invalid amount")
+    try:
+        cn = CreditNoteService.create_amount_credit(
+            inv,
+            g.api_user.id,
+            amt,
+            reason=data.get("reason"),
+            description=data.get("reason") or "Credit",
+            auto_issue=issue,
+        )
+    except CreditNoteError as exc:
+        db.session.rollback()
+        return error_response(str(exc), error_code="credit_note_refused", status_code=400)
     return (
         jsonify(
             {
@@ -3108,6 +3132,7 @@ def create_credit_note():
                     "id": cn.id,
                     "invoice_id": cn.invoice_id,
                     "credit_number": cn.credit_number,
+                    "status": cn.status,
                     "amount": float(cn.amount),
                     "reason": cn.reason,
                     "created_by": cn.created_by,
@@ -3134,16 +3159,21 @@ def update_credit_note(cn_id):
     if err:
         return err
 
+    from decimal import Decimal
+
+    from app.services.credit_note_service import CreditNoteError, CreditNoteService
+
     data = request.get_json() or {}
-    if "reason" in data:
-        cn.reason = data["reason"]
     if "amount" in data:
         try:
-            from decimal import Decimal
-
-            cn.amount = Decimal(str(data["amount"]))
-        except (ValueError, TypeError, InvalidOperation):
+            CreditNoteService.change_amount(cn, Decimal(str(data["amount"])), actor_id=g.api_user.id)
+        except InvalidOperation:
             return validation_error_response({"amount": ["Invalid value."]}, message="Invalid amount")
+        except CreditNoteError as exc:
+            db.session.rollback()
+            return error_response(str(exc), error_code="credit_note_refused", status_code=400)
+    if "reason" in data:
+        cn.reason = data["reason"]
     db.session.commit()
     return jsonify({"message": "Credit note updated successfully"})
 
@@ -3163,7 +3193,13 @@ def delete_credit_note(cn_id):
     if err:
         return err
 
-    db.session.delete(cn)
+    from app.services.credit_note_service import CreditNoteError, CreditNoteService
+
+    try:
+        CreditNoteService.delete_credit_note(cn, actor_id=g.api_user.id)
+    except CreditNoteError as exc:
+        db.session.rollback()
+        return error_response(str(exc), error_code="credit_note_refused", status_code=400)
     db.session.commit()
     return jsonify({"message": "Credit note deleted successfully"})
 

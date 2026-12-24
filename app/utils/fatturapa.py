@@ -52,7 +52,8 @@ def _money(value: Any, places: int = 2) -> str:
         d = Decimal(str(value if value is not None else 0))
     except Exception:
         d = Decimal("0")
-    return str(d.quantize(q, rounding=ROUND_HALF_UP))
+    # "f": str() writes zero with 8 places as 0E-8, which the schema does not allow
+    return format(d.quantize(q, rounding=ROUND_HALF_UP), "f")
 
 
 def _unit_price(value: Any) -> str:
@@ -291,10 +292,11 @@ def _collect_lines(invoice: Any) -> List[Dict[str, Any]]:
             line_total = getattr(it, "line_net", None)
             if line_total is None:
                 line_total = getattr(it, "total_amount", 0) or 0
+            quantity = getattr(it, "quantity", None)
             lines.append(
                 {
                     "description": _strip(getattr(it, "description", None)) or "Item",
-                    "quantity": getattr(it, "quantity", 1) or 1,
+                    "quantity": 1 if quantity is None else quantity,
                     "unit_price": getattr(it, "unit_price", 0) or 0,
                     "line_total": line_total,
                     "line_tax_rate": getattr(it, "tax_rate", None),

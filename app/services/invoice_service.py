@@ -9,9 +9,11 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional
 
+from flask_babel import gettext as _
+
 from app import db
-from app.constants import InvoiceStatus, PaymentStatus, WebhookEvent
-from app.models import Invoice, InvoiceItem, TimeEntry
+from app.constants import SETTLED_PAYMENT_STATUSES, InvoiceStatus, PaymentStatus, WebhookEvent
+from app.models import CreditNote, Invoice, InvoiceItem, TimeEntry
 from app.repositories import InvoiceRepository, ProjectRepository
 from app.utils.db import safe_commit
 from app.utils.event_bus import emit_event
@@ -409,6 +411,11 @@ class InvoiceService:
         if new_status == "void":
             new_status = "cancelled"
 
+        from app.services.payment_service import PaymentService, lock_invoice
+
+        if new_status == "paid" and not invoice.is_settled:
+            lock_invoice(invoice)  # what is recorded as paid below must include a payment saved just now
+
         previous_status = invoice.status
         prev = previous_status or "draft"
 
@@ -511,9 +518,11 @@ class InvoiceService:
             marked_count = self.mark_time_entries_as_paid(invoice)
 
         # Marking paid by hand settles the balance; a payment that got here already set it (maybe overpaid)
-        if new_status == "paid" and invoice.payment_status not in ("fully_paid", "overpaid"):
-            invoice.amount_paid = invoice.total_amount
-            invoice.payment_status = "fully_paid"
+        if new_status == "paid" and not invoice.is_settled:
+            invoice.amount_paid = max(invoice.amount_to_settle, PaymentService().payment_rows(invoice))
+            invoice.update_payment_status()
+            if not invoice.is_settled:
+                invoice.payment_status = "fully_paid"  # an invoice of 0.00
             if not invoice.payment_date:
                 invoice.payment_date = datetime.utcnow().date()
             if payment_reference:
@@ -776,6 +785,52 @@ class InvoiceService:
 
         return marked_count
 
+    @staticmethod
+    def issued_change_error(invoice: Invoice, changes: Dict[str, Any]) -> Optional[str]:
+        """Why ``changes`` cannot be saved: an issued invoice keeps its currency, issue date and tax. None: they can.
+
+        The same value is not a change, because programs often send the whole invoice back.
+        """
+        if (invoice.status or "draft") == "draft":
+            return None
+
+        def tax(value: Any) -> Any:
+            try:
+                return Decimal(str(value)).quantize(Decimal("0.01"))
+            except InvalidOperation:
+                return None
+
+        from app.services.payment_service import payment_currency
+
+        def code(value: Any) -> str:
+            return payment_currency(value, invoice)
+
+        same = {"currency_code": code, "issue_date": lambda value: value, "tax_rate": tax}
+        changed = [
+            name
+            for name, read in same.items()
+            if name in changes and read(changes[name]) != read(getattr(invoice, name))
+        ]
+        if not changed:
+            return None
+        return f"An issued invoice keeps its {', '.join(changed)}. Correct the invoice or issue a credit note instead"
+
+    @staticmethod
+    def currency_change_error(invoice: Invoice, currency: Any) -> Optional[str]:
+        """Why a draft cannot take this currency, or None: money received in one must not turn into another.
+
+        Hold the invoice before, so that no payment comes in until the change is saved.
+        """
+        from app.services.payment_service import payment_currency
+
+        if payment_currency(currency, invoice) == payment_currency(None, invoice):
+            return None
+        if invoice.payments.filter_by(status="completed").count() == 0:
+            return None
+        return _(
+            "The invoice has completed payments, so its currency cannot change. Delete them or set them to pending first."
+        )
+
     def update_invoice(self, invoice_id: int, user_id: int, **kwargs) -> Dict[str, Any]:
         """
         Update an invoice.
@@ -794,6 +849,20 @@ class InvoiceService:
         if not self.user_can_access_invoice(invoice, user_id, is_admin):
             return {"success": False, "message": "Permission denied", "error": "forbidden"}
 
+        from app.services.payment_service import payment_currency
+
+        self.invoice_repo.lock(invoice)
+        if invoice.status == "draft" and "currency_code" in kwargs:
+            kwargs["currency_code"] = payment_currency(kwargs["currency_code"], invoice)
+            currency_error = self.currency_change_error(invoice, kwargs["currency_code"])
+            if currency_error:
+                return {"success": False, "message": currency_error, "error": "invoice_has_payments"}
+
+        # After the lock above: the invoice may have been issued meanwhile
+        issued_error = self.issued_change_error(invoice, kwargs)
+        if issued_error:
+            return {"success": False, "message": issued_error, "error": "invoice_issued"}
+
         # Update fields. Drafts refresh name/email/address from the linked Client;
         # issued invoices keep their frozen snapshot (client_* kwargs are ignored when draft sync runs).
         if invoice.status == "draft":
@@ -811,10 +880,13 @@ class InvoiceService:
             invoice.notes = kwargs["notes"]
         if "terms" in kwargs:
             invoice.terms = kwargs["terms"]
-        if "tax_rate" in kwargs:
-            invoice.tax_rate = Decimal(str(kwargs["tax_rate"]))
-        if "currency_code" in kwargs:
-            invoice.currency_code = kwargs["currency_code"]
+        if invoice.status == "draft":
+            if "issue_date" in kwargs:
+                invoice.issue_date = kwargs["issue_date"]
+            if "tax_rate" in kwargs:
+                invoice.tax_rate = Decimal(str(kwargs["tax_rate"]))
+            if "currency_code" in kwargs:
+                invoice.currency_code = kwargs["currency_code"]
         # status transitions only when explicitly allowed (e.g. cancel soft-delete)
         previous_status = invoice.status
         if "status" in kwargs and kwargs.get("_allow_status"):
@@ -951,12 +1023,7 @@ class InvoiceService:
         # Calculate overdue status
         today = date.today()
         for invoice in invoices:
-            if (
-                invoice.due_date
-                and invoice.due_date < today
-                and invoice.payment_status != "fully_paid"
-                and invoice.status != "paid"
-            ):
+            if invoice.due_date and invoice.due_date < today and not invoice.is_settled and invoice.status != "paid":
                 invoice._is_overdue = True
             else:
                 invoice._is_overdue = False
@@ -967,13 +1034,26 @@ class InvoiceService:
         else:
             all_invoices = Invoice.query.filter_by(created_by=user_id).all() if user_id else []
 
+        # Credit notes in one query: ``outstanding_amount`` would read them for every invoice
+        credited: Dict[int, Decimal] = {}
+        for note in CreditNote.query.join(Invoice).filter(Invoice.payment_status.notin_(SETTLED_PAYMENT_STATUSES)):
+            if note.is_issued:
+                credited[note.invoice_id] = credited.get(note.invoice_id, Decimal("0")) + note.amount
+
+        def owed(inv: Invoice) -> Decimal:
+            """Only open invoices: money overpaid on one does not reduce what is owed on another"""
+            if inv.is_settled:
+                return Decimal("0")
+            total = inv.total_amount + (inv.late_fee_amount or 0)
+            return total - (inv.amount_paid or 0) - credited.get(inv.id, 0)
+
         amounts = {
             "total_amount": lambda inv: inv.total_amount,
             "paid_amount": lambda inv: inv.amount_paid,
-            "fully_paid_amount": lambda inv: inv.total_amount if inv.payment_status == "fully_paid" else 0,
+            "fully_paid_amount": lambda inv: inv.amount_paid if inv.is_settled else 0,
             "partially_paid_amount": lambda inv: inv.amount_paid if inv.payment_status == "partially_paid" else 0,
             "overdue_amount": lambda inv: inv.outstanding_amount if inv.status == "overdue" else 0,
-            "outstanding_amount": lambda inv: inv.total_amount - (inv.amount_paid or 0),
+            "outstanding_amount": owed,
         }
         by_currency = sum_by_currency(all_invoices, amounts)
         summary = {
@@ -1637,6 +1717,7 @@ class InvoiceService:
             return {"success": False, "message": "Invoice not found", "error": "not_found"}
         if not self.user_can_access_invoice(invoice, user_id, is_admin):
             return {"success": False, "message": "Permission denied", "error": "forbidden"}
+        self.invoice_repo.lock(invoice)  # it may be issued at the same moment
         if invoice.status not in (InvoiceStatus.DRAFT.value, "draft"):
             return {
                 "success": False,

@@ -228,7 +228,7 @@ class BankReconciliationService:
             amount=pay_amount,
             payment_date=txn.booking_date,
             received_by=received_by,
-            currency=txn.currency or invoice.currency_code,
+            currency=self._stated_currency(txn),
             method="bank_transfer",
             reference=txn.reference,
             notes=f"Bank reconciliation txn #{txn.id}",
@@ -266,6 +266,16 @@ class BankReconciliationService:
         if status:
             q = q.filter_by(match_status=status)
         return q.order_by(BankTransaction.booking_date.desc(), BankTransaction.id.desc()).all()
+
+    def _stated_currency(self, txn: BankTransaction) -> Optional[str]:
+        """What the bank file gave as the currency, or None. The import labels a CSV line EUR when it gives none
+        or something that is not a code.
+        """
+        raw = txn.raw_payload or {}
+        if not raw or raw.get("source") == "camt053":
+            return txn.currency
+        column = self._map_csv_headers(list(raw)).get("currency")
+        return ((raw.get(column) or "").strip() or None) if column else None
 
     @staticmethod
     def _local(tag: str) -> str:

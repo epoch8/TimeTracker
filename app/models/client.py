@@ -2,6 +2,7 @@ import json
 import secrets
 from datetime import datetime, timedelta
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy.orm.attributes import flag_modified
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -163,11 +164,16 @@ class Client(db.Model):
     @property
     def estimated_total_cost(self):
         """Calculate estimated total cost based on billable hours and rates"""
-        total_cost = 0.0
-        for project in self.projects:
-            if project.billable and project.hourly_rate:
-                total_cost += project.estimated_cost
-        return total_cost
+        from app.utils.hour_rates import billable_hours_amount, round_money
+
+        amounts = billable_hours_amount([project.id for project in self.projects if project.billable])
+        return float(round_money(sum(amounts.values(), Decimal("0"))))
+
+    def estimated_total_cost_visible_to(self, user: Any) -> bool:
+        """Return False if the estimated cost contains an amount for hours that user must not see"""
+        from app.utils.scope_filter import projects_with_hidden_rates
+
+        return not projects_with_hidden_rates(user, [project.id for project in self.projects])
 
     @property
     def prepaid_plan_enabled(self):

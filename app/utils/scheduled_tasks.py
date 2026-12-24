@@ -278,9 +278,13 @@ def check_project_budget_alerts():
                     total_alerts_created += 1
                     logger.info(f"Created {alert_data['type']} alert for project {project.name}")
                     try:
+                        from app.utils.scope_filter import user_can_see_personal_rates
                         from app.utils.workflow_bridge import fire_budget_threshold_workflow
 
-                        fire_budget_threshold_workflow(project, alert_data)
+                        # The event goes to the project's owner and carries the amount
+                        owner = db.session.get(User, project.created_by) if project.created_by else None
+                        if user_can_see_personal_rates(owner, project.id):
+                            fire_budget_threshold_workflow(project, alert_data)
                     except Exception as wf_err:
                         logger.debug(f"Workflow budget_threshold trigger skipped: {wf_err}")
 

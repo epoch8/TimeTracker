@@ -280,7 +280,7 @@
                 </a>
             </div>
 
-            {% set consumed_amount = project.budget_consumed_amount|float if project.budget_consumed_amount else 0.0 %}
+            {% set consumed_amount = budget_used %}
             {% set budget_amt = project.budget_amount|float %}
             {% set remaining = budget_amt - consumed_amount %}
             {% set percentage = (consumed_amount / budget_amt * 100) if budget_amt > 0 else 0 %}

@@ -141,6 +141,14 @@ def test_build_fpr12_structure():
     assert len(sha) == 64
 
 
+@pytest.mark.unit
+@pytest.mark.invoices
+def test_line_quantity_zero_is_not_written_as_one():
+    line = SimpleNamespace(description="Consulenza", quantity=0, unit_price=Decimal("100"), line_net=Decimal("0"))
+    xml, _fn, _sha = build_fatturapa_xml(_invoice(items=[line]), _settings(), _client(), "00001")
+    assert "<Quantita>0.00</Quantita>" in xml
+
+
 def test_build_fpa12_with_cig_cup():
     client = _client(sdi_codice_destinatario="UFABC1")
     inv = _invoice(cig="Z1234567890", cup="J12C3400010001")
@@ -204,12 +212,22 @@ def test_filename_format():
     assert build_fatturapa_filename("01234567890", "00001") == "IT01234567890_00001.xml"
 
 
-def test_xsd_validation_fpr12():
+@pytest.mark.parametrize(
+    "quantity, unit_price",
+    [
+        pytest.param(1, Decimal("100.00"), id="ordinary"),
+        pytest.param(Decimal("0"), Decimal("0"), id="zero"),
+    ],
+)
+def test_xsd_validation_fpr12(quantity, unit_price):
     etree = pytest.importorskip("lxml.etree")
     if not XSD_PATH.exists():
         pytest.skip("FatturaPA XSD fixture missing")
 
-    xml, _fn, _sha = build_fatturapa_xml(_invoice(), _settings(), _client(), "00001")
+    line = SimpleNamespace(
+        description="Consulenza", quantity=quantity, unit_price=unit_price, total_amount=quantity * unit_price
+    )
+    xml, _fn, _sha = build_fatturapa_xml(_invoice(items=[line]), _settings(), _client(), "00001")
 
     # Rewrite remote xmldsig import to local fixture for offline validation
     xsd_text = XSD_PATH.read_text(encoding="utf-8-sig")

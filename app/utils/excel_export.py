@@ -4,6 +4,7 @@ import io
 import logging
 from datetime import datetime
 
+from flask_babel import gettext as _
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
@@ -223,13 +224,14 @@ def create_time_entries_excel(entries, filename_prefix="timetracker_export", col
     return output, filename
 
 
-def create_project_report_excel(projects_data, start_date, end_date):
+def create_project_report_excel(projects_data, start_date, end_date, total_amount=None):
     """Create Excel file for project report
 
     Args:
-        projects_data: List of project dictionaries with hours and costs
+        projects_data: List of project dictionaries with hours and costs; an amount the user may not see is None
         start_date: Report start date
         end_date: Report end date
+        total_amount: Total billable amount, rounded once; without it the rounded amounts of the rows are added up
 
     Returns:
         tuple: (BytesIO object with Excel file, filename)
@@ -316,15 +318,24 @@ def create_project_report_excel(projects_data, start_date, end_date):
 
     total_hours = sum(p.get("total_hours", 0) for p in projects_data)
     total_billable_hours = sum(p.get("billable_hours", 0) for p in projects_data)
-    total_amount = sum(p.get("billable_amount", 0) for p in projects_data)
+    amounts = [p.get("billable_amount", 0) for p in projects_data]
+    shown = [amount for amount in amounts if amount is not None]
+    if total_amount is None and (shown or not amounts):
+        total_amount = sum(shown)
     total_costs = sum(p.get("total_costs", 0) for p in projects_data)
-    total_value = sum(p.get("total_value", 0) for p in projects_data)
+    total_value = sum(p.get("total_value") or 0 for p in projects_data)
 
     ws.cell(row=last_row + 1, column=3, value=total_hours).number_format = "0.00"
     ws.cell(row=last_row + 1, column=4, value=total_billable_hours).number_format = "0.00"
     ws.cell(row=last_row + 1, column=6, value=total_amount).number_format = "#,##0.00"
     ws.cell(row=last_row + 1, column=7, value=total_costs).number_format = "#,##0.00"
     ws.cell(row=last_row + 1, column=8, value=total_value).number_format = "#,##0.00"
+    if None in amounts:
+        ws.cell(
+            row=last_row + 2,
+            column=1,
+            value=_("Some amounts are not shown: you do not have access to the rates of those projects."),
+        )
 
     # Save to BytesIO
     output = io.BytesIO()

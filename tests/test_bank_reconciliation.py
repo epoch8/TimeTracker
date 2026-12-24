@@ -75,3 +75,21 @@ def test_confirm_match_creates_payment(app, open_invoice, admin_user):
 
     db.session.refresh(open_invoice)
     assert open_invoice.payment_status in ("fully_paid", "partially_paid", "overpaid")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "header, value, error", [(",currency", ",GEL", "currency_mismatch"), (",currency", ",", None), ("", "", None)]
+)
+def test_bank_line_must_be_in_the_invoice_currency(app, open_invoice, admin_user, header, value, error):
+    """A file that gives no currency is taken to be in the one of the invoice, whatever the import labels it"""
+    open_invoice.currency_code = "USD"
+    db.session.commit()
+    service = BankReconciliationService()
+    txn = service.import_rows(service.parse_csv(f"date,amount{header}\n2024-06-01,150.00{value}\n"))[0]
+
+    result = service.confirm_match(txn.id, open_invoice.id, received_by=admin_user.id)
+
+    assert result.get("error") == error
+    assert [payment.currency for payment in Payment.query] == ([] if error else ["USD"])
+    assert txn.match_status == (BankTransaction.MATCH_PENDING if error else BankTransaction.MATCH_MATCHED)

@@ -43,6 +43,7 @@ from app.models import (
     TimeEntry,
     User,
 )
+from app.services.payment_service import lock_invoice
 from app.utils.db import safe_commit
 from app.utils.error_handling import DEFAULT_CLIENT_ERROR, client_error_payload, client_error_response
 from app.utils.excel_export import create_invoices_list_excel
@@ -931,6 +932,7 @@ def edit_step_one(invoice_id):
     """
     from flask_babel import ngettext
 
+    from app.services import InvoiceService
     from app.services.invoice_step_one_service import InvoiceStepOneService, StepOneError
     from app.services.invoice_time_service import InvoiceTimeError, InvoiceTimeService
     from app.utils import billing_entities as billing
@@ -940,6 +942,8 @@ def edit_step_one(invoice_id):
     if not current_user.is_admin and invoice.created_by != current_user.id:
         flash(_("You do not have permission to edit this invoice"), "error")
         return redirect(url_for("invoices.list_invoices"))
+    if request.method == "POST":
+        lock_invoice(invoice)  # it may be issued or paid at the same moment
     if invoice.status != "draft":
         flash(
             _(
@@ -971,6 +975,10 @@ def edit_step_one(invoice_id):
     before = service.draft_selection(invoice)
     # Expenses and costs to bill after Save, decided before the draft changes
     extra = service.expenses_and_costs(selection)
+    currency_error = InvoiceService.currency_change_error(invoice, header["currency_code"])
+    if currency_error:
+        flash(currency_error, "error")
+        return _render_step_one(invoice, selection=selection, form=form, status=409)
 
     # The number may change on a draft; another invoice's number is refused. {YYYY} and {MM} are
     # the month the invoice bills and {DD} its issue day, as for a new invoice
@@ -1093,6 +1101,8 @@ def edit_step_one(invoice_id):
         flash(_("Invoice details saved; the hours lines did not change"), "success")
     else:
         flash(_("Invoice details saved; the lines did not change"), "success")
+    if currency_changed and invoice.total_amount:
+        flash(_("Amounts were not converted. Check the prices"), "warning")
     if removed:
         flash(ngettext("%(num)d line added by hand removed", "%(num)d lines added by hand removed", removed), "success")
     return redirect(url_for("invoices.view_invoice", invoice_id=invoice.id))
@@ -1959,7 +1969,8 @@ def bulk_update_status():
     has_payments_count = 0
     not_issued = []  # "ACME-20 (draft 812): No. 13 is already used for this client"
 
-    for invoice_id_str in invoice_ids:
+    # In one order: two bulk actions that hold the same invoices must not wait for each other
+    for invoice_id_str in sorted(invoice_ids, key=lambda value: int(value) if value.isdecimal() else 0):
         try:
             invoice_id = int(invoice_id_str)
             invoice = db.session.get(Invoice, invoice_id)
@@ -3640,6 +3651,7 @@ def _draft_for_action(invoice_id):
     invoice = Invoice.query.get_or_404(invoice_id)
     if not current_user.is_admin and invoice.created_by != current_user.id:
         return None, _draft_failed(invoice_id, _("You do not have permission to edit this invoice"), 403, "forbidden")
+    lock_invoice(invoice)  # it may be issued at the same moment
     if invoice.status != "draft":
         return None, _draft_failed(
             invoice_id,

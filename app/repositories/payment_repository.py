@@ -77,3 +77,17 @@ class PaymentRepository(BaseRepository[Payment]):
     def get_total_for_invoice(self, invoice_id: int) -> Decimal:
         """Get total payments for an invoice"""
         return self.get_total_amount(invoice_id=invoice_id, status="completed")
+
+    def get_by_gateway_transaction(self, invoice_id: int, transaction_id: str) -> Optional[Payment]:
+        """Get the payment of an invoice that records this transaction of a payment provider"""
+        return self.model.query.filter_by(invoice_id=invoice_id, gateway_transaction_id=transaction_id).first()
+
+    def get_with_invoices(self, payment_ids: List[int]) -> List[Payment]:
+        """Get payments with their invoices, those of one invoice next to each other"""
+        query = self.model.query.options(joinedload(Payment.invoice)).filter(Payment.id.in_(payment_ids))
+        return query.order_by(Payment.invoice_id, Payment.id).all()
+
+    def get_as_saved(self, invoice_id: int, payment_ids: List[int]) -> List[Payment]:
+        """Get payments of an invoice as they are in the database now, even if this session has read them before"""
+        query = self.model.query.filter(Payment.invoice_id == invoice_id, Payment.id.in_(payment_ids))
+        return query.order_by(Payment.id).populate_existing().all()

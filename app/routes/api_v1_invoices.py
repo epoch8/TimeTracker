@@ -14,6 +14,13 @@ from app.utils.api_responses import error_response, validation_error_response
 
 api_v1_invoices_bp = Blueprint("api_v1_invoices", __name__, url_prefix="/api/v1")
 
+# Of an update; any other refusal is 400
+ERROR_STATUS_CODES = {
+    "invoice_issued": 409,
+    "invoice_has_payments": 409,
+    "database_error": 500,
+}
+
 
 def _issue_before_send_api(invoice):
     """Issue a draft numbered by its series before it is sent; None, or the 409 / error response.
@@ -195,17 +202,16 @@ def update_invoice(invoice_id):
     invoice_service = InvoiceService()
     result = invoice_service.update_invoice(invoice_id=invoice.id, user_id=g.api_user.id, **update_kwargs)
     if not result.get("success"):
-        return error_response(result.get("message", "Could not update invoice"), status_code=400)
+        return error_response(
+            result.get("message", "Could not update invoice"),
+            error_code=result.get("error"),
+            status_code=ERROR_STATUS_CODES.get(result.get("error"), 400),
+        )
     direct_dirty = False
     if "buyer_reference" in data:
         result["invoice"].buyer_reference = data["buyer_reference"]
         direct_dirty = True
-    if "issue_date" in data:
-        parsed_issue = _parse_date(data["issue_date"])
-        if parsed_issue:
-            result["invoice"].issue_date = parsed_issue
-            direct_dirty = True
-    if "tax_rate" in update_kwargs:
+    if "tax_rate" in update_kwargs and result["invoice"].status == "draft":
         result["invoice"].calculate_totals()
         direct_dirty = True
     if direct_dirty:

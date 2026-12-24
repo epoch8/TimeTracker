@@ -1,16 +1,23 @@
 """Shared invoice checkout service for staff and client portal."""
 
+import logging
 from datetime import date
 from decimal import Decimal
-from typing import Optional
+from typing import Any, Dict, Optional
 
 from flask import url_for
 
 from app import db
-from app.models import Invoice, Payment
+from app.models import Invoice
 from app.payments.registry import get_provider
 from app.services.payment_gateway_service import PaymentGatewayService
 from app.utils.db import safe_commit
+from app.utils.error_handling import sanitize_log_value
+
+logger = logging.getLogger(__name__)
+
+# A report that is refused for these reasons would be refused again, however often the provider repeats it
+FINAL_ERRORS = ("invalid_invoice", "invoice_cancelled", "invalid_amount")
 
 
 class CheckoutService:
@@ -75,13 +82,10 @@ class CheckoutService:
         if not webhook.transaction_id or not webhook.invoice_id:
             return {"success": True, "message": "ignored", "status": 200}
 
-        self._ensure_transaction(gateway, webhook)
-        self.gateway_service.update_transaction_status(
-            transaction_id=webhook.transaction_id,
-            status="completed",
-            gateway_response=webhook.raw,
-        )
-        self._ensure_payment_ledger(webhook, gateway)
+        result = self._record_payment(gateway, webhook)
+        if not result["success"] and result.get("error") not in FINAL_ERRORS:
+            # The provider repeats a report that is answered with 500, until the database or the draft is in order
+            return {"success": False, "message": "The payment could not be saved, send it again", "status": 500}
         return {"success": True, "status": 200}
 
     def capture_paypal_return(self, gateway, order_id: str, invoice_id: int):
@@ -115,14 +119,33 @@ class CheckoutService:
             currency=currency,
             raw=data,
         )
-        self._ensure_transaction(gateway, webhook)
-        self.gateway_service.update_transaction_status(
-            transaction_id=transaction_id,
-            status="completed",
-            gateway_response=data,
-        )
-        self._ensure_payment_ledger(webhook, gateway)
+        # PayPal has the money: what could not be saved now is recorded when PayPal reports it by webhook
+        self._record_payment(gateway, webhook)
         return {"success": True}
+
+    def _record_payment(self, gateway, webhook) -> Dict[str, Any]:
+        """Save the transaction that the provider completed, then its payment. Can be repeated.
+
+        Returns what ``PaymentService.create_payment`` does; a payment that is not recorded is logged.
+        """
+        invoice = Invoice.query.get(webhook.invoice_id)
+        if not invoice:
+            result = {"success": False, "message": "Invoice not found", "error": "invalid_invoice"}
+        else:
+            self._ensure_transaction(gateway, webhook)
+            result = self.gateway_service.update_transaction_status(
+                transaction_id=webhook.transaction_id,
+                status="completed",
+                gateway_response=webhook.raw,
+            )
+            if result["success"]:
+                # The invoice the transaction was first saved for: every later report of it goes there too
+                invoice = Invoice.query.get(result["transaction"].invoice_id)
+                result = self._ensure_payment_ledger(webhook, gateway, invoice)
+        if not result["success"]:
+            transaction_id = sanitize_log_value(webhook.transaction_id)
+            logger.error("Payment %s was not recorded: %s", transaction_id, result.get("error"))
+        return result
 
     def _ensure_transaction(self, gateway, webhook):
         from app.models import PaymentTransaction
@@ -144,19 +167,11 @@ class CheckoutService:
         safe_commit("checkout_ensure_transaction", {"transaction_id": webhook.transaction_id})
         return tx
 
-    def _ensure_payment_ledger(self, webhook, gateway):
-        existing = Payment.query.filter_by(gateway_transaction_id=webhook.transaction_id).first()
-        if existing:
-            return existing
-
-        invoice = Invoice.query.get(webhook.invoice_id)
-        if not invoice:
-            return None
-
+    def _ensure_payment_ledger(self, webhook, gateway, invoice) -> Dict[str, Any]:
         from app.services.payment_service import PaymentService
 
-        result = PaymentService().create_payment(
-            invoice_id=webhook.invoice_id,
+        return PaymentService().create_payment(
+            invoice_id=invoice.id,
             amount=webhook.amount or Decimal("0"),
             payment_date=date.today(),
             received_by=invoice.created_by or 0,
@@ -165,5 +180,5 @@ class CheckoutService:
             reference=webhook.transaction_id,
             status="completed",
             gateway_transaction_id=webhook.transaction_id,
+            already_received=True,
         )
-        return result.get("payment")

@@ -18,14 +18,17 @@ Example:
 
 from datetime import date, datetime, timedelta
 from decimal import Decimal
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Set
 
 from sqlalchemy import func
 from sqlalchemy.orm import joinedload
 
 from app import db
+from app.constants import SETTLED_PAYMENT_STATUSES
 from app.models import Expense, Invoice, Payment, Project, ProjectCost, TimeEntry, User
 from app.repositories import ExpenseRepository, InvoiceRepository, ProjectRepository, TimeEntryRepository
+from app.utils.hour_rates import HoursValue, RateTable, round_money, total_shown
+from app.utils.scope_filter import projects_with_hidden_rates
 
 
 class ReportingService:
@@ -42,6 +45,12 @@ class ReportingService:
         self.project_repo = ProjectRepository()
         self.invoice_repo = InvoiceRepository()
         self.expense_repo = ExpenseRepository()
+
+    @staticmethod
+    def _projects_with_hidden_rates(viewer_id: Optional[int], project_ids: Iterable[Optional[int]]) -> Set[int]:
+        """Projects whose rates and amounts the viewer of a report must not see; without a viewer, as for a stranger."""
+        viewer = db.session.get(User, viewer_id) if viewer_id is not None else None
+        return projects_with_hidden_rates(viewer, project_ids)
 
     def get_time_summary(
         self,
@@ -438,12 +447,18 @@ class ReportingService:
             .all()
         )
 
+        project_ids = {entry.project_id for entry in entries}
+        rates = RateTable(project_ids)
+        hidden = self._projects_with_hidden_rates(current_user_id, project_ids)
+        values: Dict[int, HoursValue] = {}
         projects_map = {}
         for entry in entries:
             project = entry.project
             if not project:
                 continue
             if project.id not in projects_map:
+                if project.id not in hidden:
+                    values[project.id] = HoursValue()
                 projects_map[project.id] = {
                     "id": project.id,
                     "name": project.name,
@@ -464,12 +479,16 @@ class ReportingService:
             agg["total_hours"] += hours
             if entry.billable and project.billable:
                 agg["billable_hours"] += hours
-                if project.hourly_rate:
-                    agg["billable_amount"] += hours * float(project.hourly_rate)
+                if project.id in values:
+                    values[project.id].add(entry, rates)
             username = entry.user.display_name if entry.user else "Unknown"
             agg["user_totals"][username] = agg["user_totals"].get(username, 0.0) + hours
 
         for pid, agg in projects_map.items():
+            if pid in hidden:
+                agg["hourly_rate"] = agg["billable_amount"] = None
+            else:
+                agg["billable_amount"] = float(round_money(values[pid].amount))
             costs_query = ProjectCost.query.filter(
                 ProjectCost.project_id == pid,
                 ProjectCost.cost_date >= start_dt.date(),
@@ -481,39 +500,40 @@ class ReportingService:
                 agg["total_costs"] += float(cost.amount)
                 if cost.billable:
                     agg["billable_costs"] += float(cost.amount)
-            agg["total_value"] = agg["billable_amount"] + agg["billable_costs"]
+            hours_amount = agg["billable_amount"]
+            agg["total_value"] = None if hours_amount is None else hours_amount + agg["billable_costs"]
 
         projects_data = []
         total_hours = 0.0
         billable_hours = 0.0
-        total_billable_amount = 0.0
+        total_billable_amount = total_shown(values, hidden)
         total_costs = 0.0
         total_billable_costs = 0.0
-        total_project_value = 0.0
+        total_project_value = total_billable_amount or 0.0
         for agg in projects_map.values():
             total_hours += agg["total_hours"]
             billable_hours += agg["billable_hours"]
-            total_billable_amount += agg["billable_amount"]
             total_costs += agg["total_costs"]
             total_billable_costs += agg["billable_costs"]
-            total_project_value += agg["total_value"]
+            if agg["total_value"] is not None:
+                total_project_value += agg["billable_costs"]
+                agg["total_value"] = round(agg["total_value"], 2)
             agg["total_hours"] = round(agg["total_hours"], 1)
             agg["billable_hours"] = round(agg["billable_hours"], 1)
-            agg["billable_amount"] = round(agg["billable_amount"], 2)
             agg["total_costs"] = round(agg["total_costs"], 2)
             agg["billable_costs"] = round(agg["billable_costs"], 2)
-            agg["total_value"] = round(agg["total_value"], 2)
             agg["user_totals"] = [{"username": u, "hours": round(h, 1)} for u, h in agg["user_totals"].items()]
             projects_data.append(agg)
 
         summary = {
             "total_hours": round(total_hours, 1),
             "billable_hours": round(billable_hours, 1),
-            "total_billable_amount": round(total_billable_amount, 2),
+            "total_billable_amount": total_billable_amount,
             "total_costs": round(total_costs, 2),
             "total_billable_costs": round(total_billable_costs, 2),
-            "total_project_value": round(total_project_value, 2),
+            "total_project_value": None if total_billable_amount is None else round(total_project_value, 2),
             "projects_count": len(projects_data),
+            "amounts_hidden": bool(hidden),
         }
         return {"entries": entries, "projects_data": projects_data, "summary": summary}
 
@@ -551,9 +571,9 @@ class ReportingService:
 
         from app.services.invoice_time_service import InvoiceTimeService
 
-        # Leave out entries billed by fully paid invoices
-        on_fully_paid = InvoiceTimeService.active_entry_ids_query(Invoice.payment_status == "fully_paid")
-        unpaid_entries = query.filter(~TimeEntry.id.in_(on_fully_paid)).all()
+        # Leave out entries billed by invoices with nothing left to pay
+        on_settled = InvoiceTimeService.active_entry_ids_query(Invoice.payment_status.in_(SETTLED_PAYMENT_STATUSES))
+        unpaid_entries = query.filter(~TimeEntry.id.in_(on_settled)).all()
 
         client_totals = {}
         for entry in unpaid_entries:

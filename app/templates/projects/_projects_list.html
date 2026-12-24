@@ -111,7 +111,7 @@
                 </td>
                 <td class="p-4" data-label="{{ _('Budget') }}">
                     {% if project.budget_amount %}
-                        {% set consumed = (project.budget_consumed_amount or 0.0) %}
+                        {% set consumed = budget_used[project.id]|float %}
                         {% set total = project.budget_amount|float %}
                         {% set pct = (consumed / total * 100) if total > 0 else 0 %}
                         {% if pct >= 90 %}
@@ -203,7 +203,7 @@
                 <!-- Progress Indicators -->
                 <div class="px-6 pb-4 space-y-3">
                     {% if project.budget_amount %}
-                        {% set consumed = (project.budget_consumed_amount or 0.0) %}
+                        {% set consumed = budget_used[project.id]|float %}
                         {% set total = project.budget_amount|float %}
                         {% set pct = (consumed / total * 100) if total > 0 else 0 %}
                         <div>

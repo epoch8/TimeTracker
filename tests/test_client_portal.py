@@ -452,6 +452,29 @@ class TestClientPortalRoutes:
             response = client.get(f"/client-portal/invoices/{invoice.id}")
             assert response.status_code == 200
 
+    @pytest.mark.integration
+    @pytest.mark.parametrize("paid, settled", [("1200.00", True), ("400.00", False)])
+    def test_settled_invoice_asks_for_no_money(
+        self, app, authenticated_client, user, test_client, invoice, paid, settled
+    ):
+        """Overpaid: no amount to pay, no way to pay again, and it is among the paid ones"""
+        set_client_portal_access(user, test_client.id)
+        invoice.total_amount = Decimal("1000.00")
+        invoice.amount_paid = Decimal(paid)
+        invoice.status = "paid" if settled else "sent"
+        invoice.update_payment_status()
+        db.session.commit()
+        url = f"/client-portal/invoices/{invoice.id}"
+
+        page = authenticated_client.get(url).get_data(as_text=True)
+        assert ("Outstanding" in page, "Pay Invoice" in page) == (not settled, not settled)
+        assert "-200.00" not in page
+        listed = authenticated_client.get("/client-portal/invoices?status=paid").get_data(as_text=True)
+        assert (invoice.invoice_number in listed) is settled
+        if settled:
+            answer = authenticated_client.get(f"{url}/pay", follow_redirects=True)
+            assert "This invoice is already paid." in answer.get_data(as_text=True)
+
     def test_view_invoice_other_clients_invoice_returns_404_with_flash(self, app, client, user, test_client):
         """Portal user cannot view invoice belonging to another client; returns 404 and flash."""
         with app.app_context():

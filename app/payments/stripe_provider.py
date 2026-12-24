@@ -110,7 +110,7 @@ class StripeProvider(PaymentProvider):
                 params["reason"] = "requested_by_customer"
                 params["metadata"] = {"reason": reason[:500]}
             refund = stripe.Refund.create(**params)
-            return {"success": True, "refund_id": refund.get("id"), "raw": dict(refund)}
+            return {"success": True, "refund_id": refund["id"]}
         except Exception as exc:
             logger.error("Stripe refund failed: %s", exc)
             return {"success": False, "message": str(exc)}

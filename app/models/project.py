@@ -1,5 +1,6 @@
 from datetime import datetime
 from decimal import Decimal
+from typing import Dict, Iterable
 
 from app import db
 
@@ -172,10 +173,8 @@ class Project(db.Model):
 
     @property
     def estimated_cost(self):
-        """Calculate estimated cost based on billable hours and hourly rate"""
-        if not self.billable or not self.hourly_rate:
-            return 0.0
-        return float(self.total_billable_hours) * float(self.hourly_rate)
+        """Value of the billable hours; 0 when the project itself is not billable"""
+        return self.billable_time_amount if self.billable else 0.0
 
     @property
     def total_costs(self):
@@ -220,10 +219,22 @@ class Project(db.Model):
     @property
     def budget_consumed_amount(self):
         """Budget used so far: billable time plus billable project costs in the budget's currency."""
+        return self.billable_time_amount + float(self._budget_costs())
+
+    def _budget_costs(self) -> Decimal:
+        """Billable project costs in the budget's currency"""
         from .project_cost import ProjectCost
 
-        costs = ProjectCost.get_billable_totals_by_currency(self.id)
-        return self.billable_time_amount + float(costs.get(self.budget_currency(), 0))
+        return ProjectCost.get_billable_totals_by_currency(self.id).get(self.budget_currency(), Decimal("0"))
+
+    @classmethod
+    def budget_consumed_amounts(cls, projects: Iterable["Project"]) -> Dict[int, Decimal]:
+        """Budget used by each of the projects as ``{project id: Decimal}``, not rounded, to be added up or shown."""
+        from app.utils.hour_rates import billable_hours_amount
+
+        projects = list(projects)
+        hours = billable_hours_amount([project.id for project in projects])
+        return {project.id: hours.get(project.id, Decimal("0")) + project._budget_costs() for project in projects}
 
     @property
     def budget_costs_not_counted(self):
@@ -236,31 +247,20 @@ class Project(db.Model):
 
     @property
     def billable_time_amount(self):
-        """Value of the billable hours, using effective rate logic when available.
+        """Value of the billable hours at the rates an invoice uses (person and date, project, client)."""
+        from app.utils.hour_rates import billable_hours_amount, round_money
 
-        Falls back to project.hourly_rate if no overrides are present.
-        """
-        try:
-            from .rate_override import RateOverride
-
-            hours = self.total_billable_hours
-            # Use project-level override if present, else project rate
-            rate = RateOverride.resolve_rate(self, user_id=None)
-            return float(hours * float(rate))
-        except Exception:
-            if self.hourly_rate:
-                return float(self.total_billable_hours * float(self.hourly_rate))
-            return 0.0
+        return float(round_money(sum(billable_hours_amount([self.id]).values(), Decimal("0"))))
 
     @property
     def budget_threshold_exceeded(self):
+        return self.is_budget_threshold_exceeded_by(self.budget_consumed_amount) if self.budget_amount else False
+
+    def is_budget_threshold_exceeded_by(self, amount: float) -> bool:
+        """``budget_threshold_exceeded`` for an amount already known"""
         if not self.budget_amount:
             return False
-        try:
-            threshold = (self.budget_threshold_percent or 0) / 100.0
-            return self.budget_consumed_amount >= float(self.budget_amount) * threshold
-        except Exception:
-            return False
+        return amount >= float(self.budget_amount) * ((self.budget_threshold_percent or 0) / 100.0)
 
     def get_entries_by_user(self, user_id=None, start_date=None, end_date=None):
         """Get time entries for this project, optionally filtered by user and date range"""
@@ -406,6 +406,11 @@ class Project(db.Model):
 
     def to_dict(self, user=None):
         """Convert project to dictionary for API responses"""
+        # Several fields contain the value of the hours: add them up once
+        time_amount = self.billable_time_amount
+        estimated_cost = time_amount if self.billable else 0.0
+        total_billable_costs = self.total_billable_costs
+        budget_consumed_amount = time_amount + float(self._budget_costs())
         data = {
             "id": self.id,
             "name": self.name,
@@ -426,12 +431,12 @@ class Project(db.Model):
             "last_used_at": self.last_used_at.isoformat() if self.last_used_at else None,
             "total_hours": self.total_hours,
             "total_billable_hours": self.total_billable_hours,
-            "estimated_cost": float(self.estimated_cost) if self.estimated_cost else None,
-            "budget_consumed_amount": self.budget_consumed_amount,
-            "budget_threshold_exceeded": self.budget_threshold_exceeded,
+            "estimated_cost": estimated_cost or None,
+            "budget_consumed_amount": budget_consumed_amount,
+            "budget_threshold_exceeded": self.is_budget_threshold_exceeded_by(budget_consumed_amount),
             "total_costs": self.total_costs,
-            "total_billable_costs": self.total_billable_costs,
-            "total_project_value": self.total_project_value,
+            "total_billable_costs": total_billable_costs,
+            "total_project_value": estimated_cost + total_billable_costs,
             "custom_fields": self.custom_fields or {},
             # Archiving metadata
             "is_archived": self.is_archived,

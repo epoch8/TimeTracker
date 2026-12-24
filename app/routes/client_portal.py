@@ -545,7 +545,7 @@ def dashboard():
     # Outstanding amount per currency: amounts in different currencies are never added together
     unpaid_by_currency = sum_by_currency(
         portal_data["invoices"],
-        {"unpaid": lambda inv: inv.outstanding_amount if inv.payment_status != "fully_paid" else 0},
+        {"unpaid": lambda inv: 0 if inv.is_settled else inv.outstanding_amount},
     )
     if len(unpaid_by_currency) == 1:
         display_currency = next(iter(unpaid_by_currency))
@@ -703,7 +703,7 @@ def invoices():
     filtered_invoices = portal_data["invoices"]
 
     if status_filter == "paid":
-        filtered_invoices = [inv for inv in filtered_invoices if inv.payment_status == "fully_paid"]
+        filtered_invoices = [inv for inv in filtered_invoices if inv.is_settled]
     elif status_filter == "unpaid":
         filtered_invoices = [inv for inv in filtered_invoices if inv.payment_status in ["unpaid", "partially_paid"]]
     elif status_filter == "overdue":
@@ -1276,7 +1276,7 @@ def pay_invoice(invoice_id):
         abort(404)
 
     # Check if invoice is already paid
-    if invoice.payment_status == "fully_paid":
+    if invoice.is_settled:
         flash(_("This invoice is already paid."), "info")
         return redirect(url_for("client_portal.view_invoice", invoice_id=invoice_id))
 
@@ -1304,7 +1304,7 @@ def checkout_invoice(invoice_id):
         flash(_("Invoice not found."), "error")
         abort(404)
 
-    if invoice.payment_status == "fully_paid":
+    if invoice.is_settled:
         flash(_("This invoice is already paid."), "info")
         return redirect(url_for("client_portal.view_invoice", invoice_id=invoice_id))
 
@@ -1351,7 +1351,7 @@ def payment_success():
             return redirect(url_for("client_portal.view_invoice", invoice_id=invoice_id))
 
     db.session.refresh(invoice)
-    if invoice.payment_status == "fully_paid":
+    if invoice.is_settled:
         flash(_("Thank you! Your payment has been received."), "success")
     else:
         flash(

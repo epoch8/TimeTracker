@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 from app import db
+from app.constants import SETTLED_PAYMENT_STATUSES
 from app.utils.invoice_numbering import allocate_next_invoice_number, default_issue_date
 from app.utils.timezone import utc_now_naive
 
@@ -223,7 +224,8 @@ class Invoice(db.Model):
     @property
     def is_overdue(self):
         """Check if invoice is overdue"""
-        return self.status in ["sent", "issued", "overdue"] and utc_now_naive().date() > self.due_date
+        is_open = self.status in ["sent", "issued", "overdue"] and not self.is_settled
+        return is_open and utc_now_naive().date() > self.due_date
 
     @property
     def days_overdue(self):
@@ -243,11 +245,30 @@ class Invoice(db.Model):
         return self.payment_status == "partially_paid"
 
     @property
-    def outstanding_amount(self):
-        """Calculate outstanding amount including any accrued late fees."""
-        credits_total = sum((c.amount for c in self.credits), Decimal("0")) if self.credits else Decimal("0")
+    def is_settled(self) -> bool:
+        """Nothing is left to pay: paid in full or overpaid."""
+        return self.payment_status in SETTLED_PAYMENT_STATUSES
+
+    @property
+    def issued_credits_total(self) -> Decimal:
+        """Sum of the credit notes given to the client; drafts do not count."""
+        return sum((c.amount for c in self.credits if c.is_issued), Decimal("0"))
+
+    @property
+    def amount_to_settle(self) -> Decimal:
+        """How much money makes the invoice paid: its total less issued credit notes.
+
+        Late fees are not required, but credit notes pay them off first.
+        """
+        total = self.total_amount or Decimal("0")
         late_fee = Decimal(str(self.late_fee_amount or 0))
-        return self.total_amount + late_fee - (self.amount_paid or 0) - credits_total
+        return max(Decimal("0"), min(total, total + late_fee - self.issued_credits_total))
+
+    @property
+    def outstanding_amount(self) -> Decimal:
+        """What is still owed, with late fees and less issued credit notes. Below zero: overpaid."""
+        late_fee = Decimal(str(self.late_fee_amount or 0))
+        return self.total_amount + late_fee - (self.amount_paid or 0) - self.issued_credits_total
 
     @property
     def payment_percentage(self):
@@ -264,16 +285,17 @@ class Invoice(db.Model):
         return self.payments.order_by(Payment.payment_date.desc(), Payment.created_at.desc()).all()
 
     def update_payment_status(self):
-        """Update payment status based on amount paid"""
-        if not self.amount_paid or self.amount_paid == 0:
-            self.payment_status = "unpaid"
-        elif self.amount_paid >= self.total_amount:
-            if self.amount_paid > self.total_amount:
-                self.payment_status = "overpaid"
-            else:
-                self.payment_status = "fully_paid"
-        else:
+        """Update payment status from the amount paid and the issued credit notes, see ``amount_to_settle``."""
+        paid = self.amount_paid or Decimal("0")
+        to_settle = self.amount_to_settle
+        if paid > to_settle:
+            self.payment_status = "overpaid"
+        elif paid == to_settle and (paid or self.issued_credits_total):
+            self.payment_status = "fully_paid"
+        elif paid:
             self.payment_status = "partially_paid"
+        else:
+            self.payment_status = "unpaid"
 
     def record_payment(
         self, amount, payment_date=None, payment_method=None, payment_reference=None, payment_notes=None

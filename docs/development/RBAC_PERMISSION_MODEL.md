@@ -44,6 +44,10 @@ Quotes use permission checks plus scope logic aligned to effective capabilities.
 
 This behavior is implemented via shared quote access helpers (for list/detail scope parity) and is regression-tested in `tests/test_routes/test_quotes_web.py`.
 
+### Budget access nuance
+
+`budget_alerts` routes have no permission decorator; checking all alerts by hand is for admins. Users who are not admins see the budgets of projects they logged time on. When somebody has a personal rate on the project, they must also be able to open it. See [ADVANCED_PERMISSIONS.md](../ADVANCED_PERMISSIONS.md#budgets-and-amounts-on-projects-with-personal-rates).
+
 ## When to add permission decorators
 
 - **New admin-only or sensitive feature:** Use `@admin_or_permission_required("appropriate_permission")` and define the permission in the permission system if it does not exist.

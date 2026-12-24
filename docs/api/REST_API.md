@@ -1282,7 +1282,7 @@ Scopes: `read:invoices` / `write:invoices` (see [API_TOKEN_SCOPES.md](API_TOKEN_
 | `GET` | `/invoices` | `read:invoices` | List (paginated; optional `status`); includes `currency_code` |
 | `GET` | `/invoices/{id}` | `read:invoices` | Detail with line items and payments; includes `currency_code` |
 | `POST` | `/invoices` | `write:invoices` | Create draft |
-| `PUT`/`PATCH` | `/invoices/{id}` | `write:invoices` | Update draft fields |
+| `PUT`/`PATCH` | `/invoices/{id}` | `write:invoices` | Update draft fields. Once issued, **409** `invoice_issued` for a different `currency_code`, `issue_date` or `tax_rate` (the same values are accepted). A draft with completed payments: **409** `invoice_has_payments` for a different `currency_code`. |
 | `PUT` | `/invoices/{id}/items` | `write:invoices` | Replace draft line items (rows may include line `id`) |
 | `POST` | `/invoices/from-time-entries` | `write:invoices` | Create draft from time entries; optional `hours_layout`, `line_template` |
 | `POST` | `/invoices/{id}/generate-from-time` | `write:invoices` | Add/rebuild hours on a draft; optional `hours_layout`, `line_template`, `replace_existing` |
@@ -1305,15 +1305,15 @@ Related reports (admin): `GET /api/v1/reports/unbilled`, `GET /api/v1/reports/ex
 |--------|------|-------|-------|
 | `GET` | `/credit-notes` | `read:invoices` | List (optional `invoice_id`) |
 | `GET` | `/credit-notes/{id}` | `read:invoices` | Detail |
-| `POST` | `/credit-notes` | `write:invoices` | Body: `invoice_id`, `amount`, optional `reason` |
-| `PUT`/`PATCH` | `/credit-notes/{id}` | `write:invoices` | Update amount/reason |
-| `DELETE` | `/credit-notes/{id}` | `write:invoices` | Delete |
+| `POST` | `/credit-notes` | `write:invoices` | Body: `invoice_id`, `amount` (0.01 to 99999999.99), optional `reason`, optional `issue` (boolean). Without `"issue": true` the note is a draft and does not reduce what is owed; a note for a draft invoice cannot be issued |
+| `PUT`/`PATCH` | `/credit-notes/{id}` | `write:invoices` | Update amount/reason. A note made from invoice lines keeps its amount (400): delete it and create a new one |
+| `DELETE` | `/credit-notes/{id}` | `write:invoices` | Delete. The amount of an issued note is owed again |
 | `GET` | `/credit-notes/{id}/pdf` | `read:invoices` | PDF download |
 | `GET` | `/credit-notes/{id}/ubl` | `read:invoices` | UBL CreditNote XML |
 
 ### Payments
 
-Payment CRUD lives under `/api/v1/payments` (`read:invoices` / `write:invoices`). Recording a completed payment that fully settles an invoice emits `invoice.paid`; refunds emit `payment.refunded`. See [Webhooks](../features/webhooks.md).
+Payment CRUD lives under `/api/v1/payments` (`read:payments` / `write:payments`). Recording a completed payment that fully settles an invoice emits `invoice.paid`; refunds emit `payment.refunded`. A payment counts only in the currency of its invoice: another `currency` returns **409** `currency_mismatch`, and amounts are never converted. Without `currency` a new payment is in the one of the invoice. See [Webhooks](../features/webhooks.md).
 
 ## Webhook Support
 

@@ -10,6 +10,7 @@ from sqlalchemy import case, func, or_
 from sqlalchemy.orm import joinedload, selectinload
 
 from app import db, log_event, track_event
+from app.constants import SETTLED_PAYMENT_STATUSES
 from app.models import (
     Client,
     Invoice,
@@ -1238,12 +1239,20 @@ def export_project_excel():
     entries = query.all()
 
     # Aggregate by project
+    from app.utils.hour_rates import HoursValue, RateTable, round_money, total_shown
+    from app.utils.scope_filter import projects_with_hidden_rates
+
+    project_ids = {entry.project_id for entry in entries}
+    rates = RateTable(project_ids)
+    hidden = projects_with_hidden_rates(current_user, project_ids)
+    values = {}
     projects_map = {}
     for entry in entries:
         project = entry.project
         if not project:
             continue
         if project.id not in projects_map:
+            values[project.id] = HoursValue()
             projects_map[project.id] = {
                 "name": project.name,
                 "client": project.client if project.client else "",
@@ -1259,9 +1268,17 @@ def export_project_excel():
         agg["total_hours"] += hours
         if entry.billable and project.billable:
             agg["billable_hours"] += hours
-            if project.hourly_rate:
-                agg["billable_amount"] += hours * float(project.hourly_rate)
+            values[project.id].add(entry, rates)
+    for project_id, value in values.items():
+        agg = projects_map[project_id]
+        if project_id in hidden:
+            agg["hourly_rate"] = agg["billable_amount"] = agg["total_value"] = None
+            continue
+        agg["billable_amount"] = float(round_money(value.amount))
+        if value.hours:
+            agg["hourly_rate"] = float(value.rate)
 
+    total_amount = total_shown(values, hidden)
     projects_data = list(projects_map.values())
 
     from app.telemetry.otel_setup import business_span, record_export_duration_seconds
@@ -1273,7 +1290,7 @@ def export_project_excel():
         export_type="project_report",
         num_projects=len(projects_data),
     ):
-        output, filename = create_project_report_excel(projects_data, start_date, end_date)
+        output, filename = create_project_report_excel(projects_data, start_date, end_date, total_amount)
     record_export_duration_seconds(time.monotonic() - _exp_t0, "project_report")
 
     # Track event
@@ -1840,11 +1857,11 @@ def export_unpaid_hours_excel():
     if not can_view_all:
         query = query.filter(TimeEntry.user_id == current_user.id)
 
-    # Leave out entries billed by fully paid invoices
+    # Leave out entries billed by invoices with nothing left to pay
     from app.services.invoice_time_service import InvoiceTimeService
 
-    on_fully_paid = InvoiceTimeService.active_entry_ids_query(Invoice.payment_status == "fully_paid")
-    all_entries = query.filter(~TimeEntry.id.in_(on_fully_paid)).all()
+    on_settled = InvoiceTimeService.active_entry_ids_query(Invoice.payment_status.in_(SETTLED_PAYMENT_STATUSES))
+    all_entries = query.filter(~TimeEntry.id.in_(on_settled)).all()
 
     # Filter by client if specified (check both entry.client_id and project.client_id)
     if client_id:

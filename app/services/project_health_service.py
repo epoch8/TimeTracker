@@ -1,12 +1,14 @@
 """Aggregated project health metrics."""
 
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Any, Dict, List
 
 from sqlalchemy import func
 
 from app import db
 from app.models import Expense, Milestone, Project, Task, TimeEntry, User
+from app.utils.hour_rates import billable_hours_amount, round_money
 
 
 class ProjectHealthService:
@@ -112,22 +114,9 @@ class ProjectHealthService:
     def _weekly_spend(project: Project, weeks: int = 12) -> List[Dict[str, Any]]:
         end = date.today()
         start = end - timedelta(days=weeks * 7)
-        start_dt = datetime.combine(start, datetime.min.time())
-        entries = (
-            TimeEntry.query.filter(
-                TimeEntry.project_id == project.id,
-                TimeEntry.end_time.isnot(None),
-                TimeEntry.start_time >= start_dt,
-            )
-            .with_entities(TimeEntry.start_time, TimeEntry.duration_seconds)
-            .all()
-        )
-        buckets = {}
-        for start_time, seconds in entries:
-            if not start_time:
-                continue
-            iso = start_time.isocalendar()
+        buckets: Dict[str, Decimal] = {}
+        for day, amount in billable_hours_amount([project.id], start, group_by="day").items():
+            iso = day.isocalendar()
             key = f"{iso[0]}-W{iso[1]:02d}"
-            buckets[key] = buckets.get(key, 0) + (seconds or 0)
-        rate = float(project.hourly_rate or 0)
-        return [{"week": week, "amount": round((secs / 3600) * rate, 2)} for week, secs in sorted(buckets.items())]
+            buckets[key] = buckets.get(key, Decimal("0")) + amount
+        return [{"week": week, "amount": float(round_money(amount))} for week, amount in sorted(buckets.items())]

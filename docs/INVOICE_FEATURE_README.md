@@ -53,7 +53,7 @@ Hours are added from step 1 (by period and projects) and the draft page; the old
 1. **Invoices → New invoice** — Complete step 1 and create the draft (or open a project's **Invoices → New Invoice**).
 2. **Review the draft** — Adjust lines/entries, expenses, costs; fix anything listed under Before you issue.
 3. **Mark as issued** — Locks lines/amounts and marks linked time as billed; then send (email / Peppol / SDI) or record payment.
-4. **Corrections** — **Cancel and reissue** (copy to a new draft) or only cancel; use a credit note once there are payments.
+4. **Corrections** — **Cancel and reissue** (copy to a new draft) or only cancel; use a credit note once there are payments. A full credit note has every line, extra good, expense and discount of the invoice, for the same total. A cancelled invoice, or one that already has a credit note (a draft too), can only be credited for a fixed amount.
 
 ## API (REST v1)
 
