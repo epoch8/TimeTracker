@@ -183,8 +183,8 @@ def update_project(project_id):
     result = project_service.update_project(project_id=project_id, user_id=g.api_user.id, **update_kwargs)
 
     if not result.get("success"):
-        if result.get("error") == "currency_change_blocked":
-            return error_response(result["message"], error_code="currency_change_blocked", status_code=409)
+        if result.get("error") in ("currency_change_blocked", "project_has_prepayment"):
+            return error_response(result["message"], error_code=result["error"], status_code=409)
         return error_response(result.get("message", "Could not update project"), status_code=400)
 
     response = {"message": "Project updated successfully", "project": result["project"].to_dict()}

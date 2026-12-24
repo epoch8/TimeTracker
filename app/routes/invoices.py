@@ -43,6 +43,7 @@ from app.models import (
     TimeEntry,
     User,
 )
+from app.services.invoice_prepayment_service import ADDS_COSTS, PREPAYMENT_STATUS_ERRORS, InvoicePrepaymentService
 from app.services.payment_service import lock_invoice
 from app.utils.db import safe_commit
 from app.utils.error_handling import DEFAULT_CLIENT_ERROR, client_error_payload, client_error_response
@@ -956,6 +957,7 @@ def new_invoice():
         _flash_time_entries_error(exc)
         return _render_step_one(form=form, selection=selection, status=409)
     invoice.calculate_totals()
+    InvoicePrepaymentService().choose_for_new_draft(invoice)
     if not safe_commit("new_invoice_step_one", {"invoice_number": invoice.invoice_number, "client_id": client.id}):
         flash(_("Could not create invoice due to a database error. Please check server logs."), "error")
         return _render_step_one(form=form, selection=selection, status=500)
@@ -1170,6 +1172,8 @@ def edit_step_one(invoice_id):
         db.session.rollback()
         _flash_time_entries_error(exc)
         return _render_step_one(invoice, selection=selection, form=form, status=409)
+    costs_added = bool(synced["expenses_added"] or synced["costs_rebuilt"])
+    not_from_prepayment = InvoicePrepaymentService().recheck_draft(invoice, costs_added, currency_changed)
     if not safe_commit("edit_step_one", {"invoice_id": invoice.id}):
         flash(_("Could not update invoice due to a database error. Please check server logs."), "error")
         return _render_step_one(invoice, selection=selection, form=form, status=500)
@@ -1188,6 +1192,8 @@ def edit_step_one(invoice_id):
         flash(_("Invoice details saved; the lines did not change"), "success")
     if currency_changed and (invoice.extra_goods.count() if change.converts else invoice.total_amount):
         flash(_("Amounts were not converted. Check the prices"), "warning")
+    if not_from_prepayment:
+        flash(not_from_prepayment, "warning")
     if removed:
         flash(ngettext("%(num)d line added by hand removed", "%(num)d lines added by hand removed", removed), "success")
     return redirect(url_for("invoices.view_invoice", invoice_id=invoice.id))
@@ -1460,6 +1466,8 @@ def view_invoice(invoice_id):
         approval=approval,
         link_templates_by_field=link_templates_by_field,
         series_label=_series_label(invoice),
+        prepayment=InvoicePrepaymentService().draft_info(invoice, current_user),
+        issued_prepayment=InvoicePrepaymentService().issued_info(invoice, current_user),
         **_issue_and_correct_context(invoice),
     )
 
@@ -1497,7 +1505,7 @@ def _prepaid_months_text(months):
     return _("%(first)s and %(last)s", first=", ".join(names[:-1]), last=names[-1])
 
 
-def _billing_texts(summary):
+def _billing_texts(invoice, summary):
     """Sentences about what an invoice bills, for the issue and cancel dialogs and the locked notice."""
     from flask_babel import ngettext
 
@@ -1529,6 +1537,9 @@ def _billing_texts(summary):
         else:
             prepaid_text = _("%(hours)s h go back to the %(months)s prepaid plans", hours=prepaid_hours, months=months)
         cancel_effect = cancel_effect + "; " + prepaid_text
+    from_prepayment = InvoicePrepaymentService().cancel_effect(invoice, current_user)
+    if from_prepayment:
+        cancel_effect = cancel_effect + "; " + from_prepayment
 
     return {
         "issue_confirm": _(
@@ -1565,7 +1576,7 @@ def _issue_and_correct_context(invoice):
         db.session.rollback()
     return {
         "billing_summary": summary,
-        "billing_texts": _billing_texts(summary),
+        "billing_texts": _billing_texts(invoice, summary),
         "lines_locked": invoice.status in ISSUED_STATUSES,
         "can_correct": InvoiceCorrectionService.can_correct(invoice),
         "has_payments": InvoiceCorrectionService.can_correct(invoice)
@@ -1598,7 +1609,7 @@ def correct_invoice(invoice_id):
         return redirect(url_for("invoices.view_invoice", invoice_id=invoice.id))
 
     previous_status = invoice.status
-    cancel_effect = _billing_texts(InvoiceTimeService().invoice_summary(invoice))["cancel_effect"]
+    cancel_effect = _billing_texts(invoice, InvoiceTimeService().invoice_summary(invoice))["cancel_effect"]
     service = InvoiceCorrectionService()
     draft = None
     try:
@@ -1835,6 +1846,8 @@ def update_invoice_status(invoice_id):
             "time_entries_not_billable": "Could not update linked time entries for this status change",
             "database_error": "Database error while updating status",
         }
+        for prepayment_error in PREPAYMENT_STATUS_ERRORS:  # it says what to correct on the invoice
+            _status_messages[prepayment_error] = result.get("message")
         return (
             jsonify(
                 {
@@ -1847,6 +1860,7 @@ def update_invoice_status(invoice_id):
 
     previous_status = result.get("previous_status")
     new_status = result.get("status") or new_status
+    final_status = result["final_status"]  # "paid" when a prepayment covered the invoice as it was issued
     marked_count = result.get("marked_count") or 0
     if marked_count > 0:
         current_app.logger.info(
@@ -1860,6 +1874,9 @@ def update_invoice_status(invoice_id):
     number_message = billing.numbering_message(invoice)
     if number_message:
         flash(number_message, "info")
+    if result["prepayment_drawn"]:
+        message = InvoicePrepaymentService().issued_message(invoice, result["prepayment_drawn"], current_user)
+        flash(message, "info")
 
     if new_status == "paid":
         from app.utils.workflow_bridge import fire_invoice_paid_workflow
@@ -1877,7 +1894,7 @@ def update_invoice_status(invoice_id):
         from app.utils.invoice_events import emit_invoice_event
 
         emit_invoice_event(
-            WebhookEvent.INVOICE_UPDATED.value, invoice, previous_status=previous_status, new_status=new_status
+            WebhookEvent.INVOICE_UPDATED.value, invoice, previous_status=previous_status, new_status=final_status
         )
         if new_status == "sent" and previous_status != "sent":
             emit_invoice_event(WebhookEvent.INVOICE_SENT.value, invoice)
@@ -1892,7 +1909,7 @@ def update_invoice_status(invoice_id):
             user_id=current_user.id,
             invoice_id=invoice.id,
             previous_status=previous_status,
-            new_status=new_status,
+            new_status=final_status,
         )
     except Exception:
         current_app.logger.warning("Failed to log invoice.status_changed for invoice %s", invoice.id, exc_info=True)
@@ -1900,7 +1917,7 @@ def update_invoice_status(invoice_id):
     return jsonify(
         {
             "success": True,
-            "status": new_status,
+            "status": final_status,
             "invoice_number": invoice.invoice_number,
             "printed_number": invoice.printed_number,
         }
@@ -2054,10 +2071,14 @@ def bulk_update_status():
     skipped_count = 0
     not_allowed_count = 0
     has_payments_count = 0
+    from_prepayment_count = 0
+    not_saved = []
     not_issued = []  # "ACME-20 (draft 812): No. 13 is already used for this client"
+    prepayment_errors = []
 
     # In one order: two bulk actions that hold the same invoices must not wait for each other
     for invoice_id_str in sorted(invoice_ids, key=lambda value: int(value) if value.isdecimal() else 0):
+        number = invoice_id_str
         try:
             invoice_id = int(invoice_id_str)
             invoice = db.session.get(Invoice, invoice_id)
@@ -2070,8 +2091,7 @@ def bulk_update_status():
                 skipped_count += 1
                 continue
 
-            # A savepoint per invoice: one that cannot get its number is skipped, the others go on
-            savepoint = db.session.begin_nested()
+            number = invoice.invoice_number
             result = invoice_service.transition_status(
                 invoice,
                 new_status,
@@ -2079,16 +2099,21 @@ def bulk_update_status():
                 payment_reference=invoice_reference or None,
                 rollback_on_number_error=False,
             )
-            if result.get("success"):
-                savepoint.commit()
-            else:
-                savepoint.rollback()
+            # Saved one by one: one that cannot get its number is skipped and the others go on. The invoice and its
+            # prepayment are free for others before the next one is held
+            if not result.get("success"):
+                db.session.rollback()
+            elif not safe_commit("bulk_update_invoice_status", {"invoice_id": invoice_id, "status": new_status}):
+                not_saved.append(number)
+                continue
             if result.get("number_error") is not None:
                 not_issued.append(_bulk_number_error_text(db.session.get(Invoice, invoice_id), result["number_error"]))
                 continue
             if not result.get("success"):
                 if result.get("error") == "has_payments":
                     has_payments_count += 1
+                elif result.get("error") in PREPAYMENT_STATUS_ERRORS:
+                    prepayment_errors.append(f"{invoice.invoice_number}: {result['message']}")
                 else:
                     not_allowed_count += 1
                 continue
@@ -2096,6 +2121,8 @@ def bulk_update_status():
             # Same-status is a no-op success; only count real changes
             if result.get("previous_status") != result.get("status"):
                 updated_count += 1
+            if result.get("prepayment_drawn"):
+                from_prepayment_count += 1
             for warning in result.get("warnings") or []:
                 flash(_("Warning: %(msg)s", msg=warning), "warning")
 
@@ -2105,13 +2132,11 @@ def bulk_update_status():
                 db.session.rollback()
             except Exception:
                 current_app.logger.debug("Rollback after bulk status skip also failed", exc_info=True)
-            skipped_count += 1
+            not_saved.append(number)
 
+    if not_saved:
+        flash(_("Not updated because of a database error: %(invoices)s", invoices=", ".join(not_saved)), "error")
     if updated_count > 0:
-        if not safe_commit("bulk_update_invoice_status", {"count": updated_count, "status": new_status}):
-            flash(_("Could not update invoices due to a database error"), "error")
-            return _back_to_invoice_list()
-
         flash(
             ngettext(
                 "Successfully updated %(num)d invoice to %(status)s",
@@ -2120,6 +2145,15 @@ def bulk_update_status():
                 status=new_status,
             ),
             "success",
+        )
+    if from_prepayment_count > 0:
+        flash(
+            ngettext(
+                "%(num)d invoice was paid from a prepayment, in full or in part",
+                "%(num)d invoices were paid from a prepayment, in full or in part",
+                from_prepayment_count,
+            ),
+            "info",
         )
 
     if skipped_count > 0:
@@ -2150,6 +2184,8 @@ def bulk_update_status():
         )
     if not_issued:
         flash(_("Not issued: %(invoices)s", invoices="; ".join(not_issued)), "warning")
+    if prepayment_errors:
+        flash(_("Not changed: %(invoices)s", invoices=" ".join(prepayment_errors)), "warning")
 
     return _back_to_invoice_list()
 
@@ -2685,6 +2721,7 @@ def duplicate_invoice(invoice_id):
 
     # Calculate totals
     new_invoice.calculate_totals()
+    InvoicePrepaymentService().choose_for_new_draft(new_invoice)
     if not safe_commit("duplicate_invoice_finalize", {"invoice_id": new_invoice.id}):
         flash(_("Could not finalize duplicated invoice due to a database error. Please check server logs."), "error")
         return redirect(url_for("invoices.list_invoices"))
@@ -2746,21 +2783,25 @@ def send_invoice_email_route(invoice_id):
     # Get email template ID if provided
     email_template_id = request.form.get("email_template_id", type=int) or data.get("email_template_id")
 
-    # A draft numbered by its series is issued first, its number committed: the email and PDF carry it,
-    # and the client never gets DRAFT-…; a printed number the client already has asks first (409)
+    # A draft numbered by its series, or paid from a prepayment, is issued first, and that is committed: the
+    # email and PDF carry it, and the client never gets DRAFT-…; a printed number the client already has
+    # asks first (409)
     from app.services import InvoiceService
 
     issued_here = False
-    if invoice.status == "draft":
+    was_draft = invoice.status == "draft"
+    if was_draft:
         invoice._numbering_expected = (request.form.get("expected_number") or "").strip() or None
         failed = InvoiceService().issue_before_sending(
             invoice, actor_id=current_user.id, confirm_duplicate_printed=_confirmed_repeat_from_request()
         )
         if failed and failed.get("number_error") is not None:
             return _number_error_response(failed["number_error"], db.session.get(Invoice, invoice_id))
+        if failed and failed.get("error") == "prepayment_not_applicable":
+            return jsonify({"success": False, "error": failed["error"], "message": failed["message"]}), 409
         if failed:
             return client_error_response("Failed to send invoice email", 500)
-        issued_here = invoice.status == "issued"
+        issued_here = invoice.status != "draft"
 
     try:
         from app.utils.email import send_invoice_email
@@ -2771,6 +2812,7 @@ def send_invoice_email_route(invoice_id):
             sender_user=current_user,
             custom_message=custom_message if custom_message else None,
             email_template_id=email_template_id,
+            was_draft=was_draft,
         )
 
         if success:
@@ -2803,7 +2845,8 @@ def _issued_not_sent_response(invoice):
         "Issued as %(number)s, not sent: the mail server didn't answer. Send again uses the same number.",
         number=invoice.invoice_number if invoice else "",
     )
-    return jsonify({"success": False, "error": message, "issued": True, "not_sent": True}), 502
+    answer = {"success": False, "error": message, "message": message, "issued": True, "not_sent": True}
+    return jsonify(answer), 502
 
 
 @invoices_bp.route("/invoices/<int:invoice_id>/send-peppol", methods=["POST"])
@@ -3520,6 +3563,10 @@ def _draft_page_context(invoice):
         base = hours_total + other_total + goods_total + expenses_total + costs_total
         discount = (base * discount_percent / 100).quantize(Decimal("0.01"))
 
+    from app.utils.invoice_prepayment import template_hides_prepayment
+
+    prepayment = InvoicePrepaymentService().draft_info(invoice, current_user)
+
     return {
         **costs_context,
         "invoice": invoice,
@@ -3563,6 +3610,8 @@ def _draft_page_context(invoice):
         "number_info": _draft_number_info(invoice),
         "default_hours_rate": service.default_hours_rate(invoice),
         "discount_value": discount,
+        "prepayment": prepayment,
+        "pdf_hides_prepayment": bool(prepayment and prepayment.chosen) and template_hides_prepayment(invoice),
         "issue_confirm": issue_context["billing_texts"]["issue_confirm"],
         "reissue_of": issue_context["reissue_of"],
         "vat_categories": ("S", "Z", "E", "AE", "K", "G", "O", "L", "M"),
@@ -3796,9 +3845,20 @@ def _draft_db_failure(invoice, action):
 
 
 def _draft_commit(invoice, action):
+    not_from_prepayment = InvoicePrepaymentService().recheck_draft(invoice, costs_changed=action in ADDS_COSTS)
     if not safe_commit(f"invoice_draft_{action}", {"invoice_id": invoice.id}):
         return _draft_failed(invoice.id, _("Could not save the invoice due to a database error."), 500, "db_error")
+    if not_from_prepayment:
+        flash(not_from_prepayment, "warning")
     return None
+
+
+def _prepayment_fragments(invoice):
+    """The prepayment block with the new amounts, for a change after which the page does not reload; None: no block."""
+    prepayment = InvoicePrepaymentService().draft_info(invoice, current_user)
+    if prepayment is None:
+        return None
+    return {"live": render_template("invoices/_draft_prepayment.html", invoice=invoice, prepayment=prepayment)}
 
 
 # What a draft action says when a value cannot be used: by form field and by problem.
@@ -4160,9 +4220,8 @@ def draft_update_line(invoice_id, item_id):
         if Decimal(str(item.quantity or 0)) > left:
             warehouse = item.warehouse.code if item.warehouse else ""
             warnings.append(_("Only %(num)s left in %(warehouse)s", num=_money_text(left), warehouse=warehouse))
-    return _draft_done(
-        invoice, _("Line saved."), data={"line": line}, anchor=f"line-{item.id}", reload=False, warnings=warnings
-    )
+    data = {"line": line, "fragments": _prepayment_fragments(invoice)}
+    return _draft_done(invoice, _("Line saved."), data=data, anchor=f"line-{item.id}", reload=False, warnings=warnings)
 
 
 @invoices_bp.route("/invoices/<int:invoice_id>/lines/<int:item_id>/delete", methods=["POST"])
@@ -4286,7 +4345,8 @@ def draft_update_good(invoice_id, good_id):
         "unit_price": _money_text(good.unit_price),
         "amount": _money_text(good.total_amount),
     }
-    return _draft_done(invoice, _("Good saved."), data={"line": line}, anchor=f"good-{good.id}", reload=False)
+    data = {"line": line, "fragments": _prepayment_fragments(invoice)}
+    return _draft_done(invoice, _("Good saved."), data=data, anchor=f"good-{good.id}", reload=False)
 
 
 @invoices_bp.route("/invoices/<int:invoice_id>/goods/<int:good_id>/remove", methods=["POST"])

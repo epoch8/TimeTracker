@@ -142,6 +142,9 @@ class InvoiceApprovalService:
                         from app.utils.billing_entities import issue_error_text
 
                         return {"success": False, "message": issue_error_text(transition["number_error"])}
+                    if transition.get("error") == "prepayment_not_applicable":
+                        db.session.rollback()  # the approval stays open until the invoice can be issued
+                        return {"success": False, "message": transition["message"]}
 
             if not safe_commit("approve_invoice", {"approval_id": approval_id}):
                 return {"success": False, "message": "Could not update approval due to a database error."}

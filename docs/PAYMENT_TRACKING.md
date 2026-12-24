@@ -55,6 +55,7 @@ The Payment model includes the following fields:
    - **Gateway Transaction ID**: For payment gateway transactions
    - **Gateway Fee**: Processing fee charged by gateway
    - **Notes**: Additional information
+   - **Record the extra as a prepayment**: With the Prepayments module, see [When the client pays too much](#when-the-client-pays-too-much)
 4. Click **Record Payment**
 
 ### Viewing Payments
@@ -148,6 +149,85 @@ When a payment provider has already taken the money in another currency, the pay
 
 A draft invoice with completed payments keeps its currency. Delete the payments or set them to pending first.
 
+## Prepayments
+
+The optional **Prepayments** module (Admin → Modules, Finance) records money that a client pays before there are invoices, and pays the invoices from it. It is off after an update. Recording needs the `manage_payments` permission, and a user with limited access sees only the clients and projects assigned to them.
+
+### Recording money
+
+The client page has a **Prepayment** card. **Record prepayment** starts one for **all projects** of the client or for **one project**, in a currency that the client is billed in: the [currency](BUDGET_ALERTS_AND_FORECASTING.md#currency-of-a-budget) of the client or of the project. Fill it in first when it is empty. After that:
+
+- **Record money received** adds more money, **Record refund** is for what went back to the client. The application does not transfer any money.
+- **Edit** in **History** corrects or deletes a record. A prepayment without records disappears.
+- The same amount with the same date and reference is recorded twice only after **Save anyway**.
+
+While there is money left in the prepayment for all projects, the client cannot get one for a single project in the same currency, and the other way round. The card offers only what can get money now. A prepayment also cannot be combined with the prepaid hours that a client gets every month (**Monthly Prepaid Hours** in the form of the client).
+
+### Money in another currency
+
+Open **The money was in another currency** and enter the amount and its currency, then one of:
+
+- the **rate**: for `1 USD = 2.5857 GEL` choose USD and enter `2.5857`. GEL 25,857 for a prepayment in USD is then USD 10,000;
+- the **amount** in the currency of the prepayment, for example from the bank statement: the rate follows from both amounts;
+- neither: the [rate of the day](INVOICE_FEATURE_README.md#exchange-rates) is used. It is looked up again when you correct the date or the currency before saving.
+
+The rate or the amount that is calculated is filled in, and saved only after you check it and save again. This also shows a rate that was entered the wrong way round.
+
+The record keeps the original amount and the rate as you entered it. Later changes of exchange rates do not change it. To correct the original amount, empty the amount in the currency of the prepayment: it is calculated again at the rate of the record, for you to check.
+
+### What is left
+
+- **Left for the client** is money received, less money returned, less payments of invoices made from the prepayment. The card shows each of them, and **History** lists them by day; an invoice is named there only for users who can open it. What is left cannot go below zero: a refund, a correction or a deletion that would take more is refused.
+- **After unbilled work (estimate)** also takes off the drafts for which this prepayment is chosen, and the finished billable hours that no invoice bills yet, at the [rates of the invoice](BUDGET_ALERTS_AND_FORECASTING.md) and without tax. It may be below zero. Hours of a project are taken off once: from the prepayment for this project while there is money in it, otherwise from the one for all projects if the client has it. A draft for which no prepayment is chosen, and the hours on it, are not taken off. Hours at a rate in another currency and hours without a rate are listed below it and are not in it. Users who cannot see all projects of the client do not see the estimate.
+
+### Paying invoices
+
+**Use prepayment** under the total of a draft decides whether the invoice is paid from the prepayment, and shows how much it takes, how much stays and what the client still has to pay. The money is taken once, when the invoice is **issued or sent**, and never more than is left. An invoice that is covered in full becomes **paid** at once.
+
+- A new draft has it chosen already when the client has a prepayment with money left in the currency of the invoice. This includes invoices made from hours in one click and recurring invoices.
+- A prepayment is for work. A draft with expenses, costs or goods is not chosen by itself, and adding them to a chosen draft takes the choice off: choose it again if the client agreed to it.
+- A prepayment **for one project** pays only invoices that bill nothing but this project, and it is used before the one for all projects. A draft that bills this project and other work says so under **Before you issue**.
+- An invoice is paid from **one** prepayment. When there is not enough money in it, the client pays the rest, or you record more money in the same prepayment and use **Pay from prepayment** on the issued invoice.
+- The invoice has to be in the currency of the prepayment. For another currency the draft shows a hint, and the prepayment is chosen when you change the currency of the draft to its own.
+- Whoever issues the invoice needs access to the client or to the project, the same as for choosing the prepayment. Without it the invoice is not issued until **Do not use** is chosen or somebody with access issues it.
+- When the invoice does not fit any more at the moment of issuing, for example because its currency was changed, it is **not issued** and the message says why. A recurring invoice then stays a draft.
+
+On an issued invoice, users with `manage_payments` and access to the client, and to the project that the prepayment is for, have:
+
+- **Pay from prepayment**, for example when the client sent more money later. The PDF keeps the amounts of the day the invoice was issued.
+- **Return to prepayment**: the client owes the invoice again, and its PDF no longer mentions the prepayment.
+
+**Cancelling** an invoice gives the money back, also with **Correct**: the new draft is paid from the prepayment again when it is issued. This also works for an invoice that is paid because the prepayment covered it in full, but not when the client paid a part of it or the invoice has a credit note: use another credit note then. A **credit note** gives back what is now paid too much, up to what was taken from the prepayment. Neither **Return to prepayment** nor cancelling is possible when a later invoice was paid from the same prepayment, because that invoice says how much was left. Create a credit note then, or correct the amount on the next invoice: on its draft, **Other items** → **Add item** with quantity 1 and a price below zero.
+
+Switch the module off, and invoices are no longer paid from prepayments. Cancelling still gives the money back.
+
+### When the client pays too much
+
+Tick **Record the extra as a prepayment** when you record the payment. The invoice gets what it still needs, and the rest is recorded as money received on the same day, with the number of the invoice as the reference. It goes to the prepayment that this invoice can be paid from, even when nothing is left in it, and the message says for which project it is. If the client has none, a new one for all projects is started. For 1,500 paid on an invoice of 1,200 these are a payment of 1,200 and a prepayment of 300.
+
+- An amount that was only **marked as paid** by hand does not count: the payment that comes later is not an extra.
+- When the extra cannot be recorded, for example because the client has no currency yet or gets prepaid hours every month, nothing is saved and the message says why.
+- Without the tick, the invoice is overpaid as before. A payment that is recorded already is not divided: correct its amount, and record the rest on the client page. This is also the way for payments from the API and from bank reconciliation.
+- Deleting the payment leaves the prepayment as it is. Delete that record on the client page too, or enter only what the invoice needs when you record the payment again.
+
+The option needs the `manage_payments` permission and access to the client, and to the project when the money goes to a prepayment for one. Without this access nothing is saved.
+
+### Documents and reports
+
+- **PDF of the invoice.** Under the total it shows what was already paid or credited, what was paid from the prepayment, the amount due and what is left in the prepayment. These are the amounts of the day the invoice was issued: a PDF made again later is the same. A draft and an invoice without a prepayment do not have these lines. Your own HTML template needs the [variables](PDF_LAYOUT_CUSTOMIZATION.md#prepayment-variables).
+- **Email.** Sending a draft that is paid from a prepayment issues it first, also when the email then fails. The email asks for what is still to pay on that day, or says that there is nothing to pay.
+- **Reports.** The money of a prepayment is received once, when it comes in. The payments page, its Excel file, Analytics and the payments on the Reports page do not count it again when an invoice is paid from it; the list and the file still show such payments, marked **From prepayment**; the list says **Returned to prepayment** when the money was given back. The Reports page has **Prepayments received** for the last 30 days, for users with `manage_payments` who can see all projects. In the profit of a project, a payment from a prepayment is revenue.
+- **QuickBooks** gets only the payment that the client made for the invoice. The invoice stays open there by the amount paid from the prepayment: settle it in QuickBooks with the advance you recorded.
+
+### What a prepayment protects
+
+These hold with the module off too:
+
+- A client or a project with a prepayment can be archived, but not deleted. Such a project cannot be moved to another client, and the currency of both cannot be changed.
+- A legal entity that paid or received a prepayment can be archived, but not deleted.
+- A payment made from a prepayment cannot be edited, deleted or refunded by hand, also in bulk and through the API (409 `prepayment_draw`).
+- The database cannot be downgraded to the version before prepayments while there are any, and not to the version before invoices were paid from them once this was done.
+
 ## Payment Methods
 
 Supported payment methods include:
@@ -212,6 +292,7 @@ Form data:
 - `gateway_transaction_id`
 - `gateway_fee`
 - `notes`
+- `extra_to_prepayment`: `1` for [the extra as a prepayment](#when-the-client-pays-too-much)
 
 ### Edit Payment
 ```

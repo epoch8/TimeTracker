@@ -71,9 +71,12 @@ class BillingEntity(db.Model):
         return query.all()
 
     def is_used(self):
+        """Whether the entity issued an invoice or received a prepayment."""
         from app.models.invoice import Invoice
+        from app.models.prepayment import PrepaymentReceipt
 
-        return db.session.query(Invoice.id).filter(Invoice.billing_entity_id == self.id).first() is not None
+        used = [model.query.filter_by(billing_entity_id=self.id).exists() for model in (Invoice, PrepaymentReceipt)]
+        return db.session.query(db.or_(*used)).scalar()
 
     def seller_snapshot(self):
         """The 'From' block of an invoice, copied into the invoice when it is created."""

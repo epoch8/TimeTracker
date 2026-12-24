@@ -73,7 +73,7 @@ docs/
 - **[MCP server](integrations/MCP.md)** — Optional Model Context Protocol sidecar for AI assistants
 - **[Calendar Features](CALENDAR_FEATURES_README.md)** — Calendar view and bulk entry
 - **[Expense Tracking](EXPENSE_TRACKING.md)** — Track business expenses
-- **[Payment Tracking](PAYMENT_TRACKING.md)** — Track invoice payments (incl. Stripe/Mollie/PayPal refunds)
+- **[Payment Tracking](PAYMENT_TRACKING.md)** — Track invoice payments (incl. Stripe/Mollie/PayPal refunds) and prepayments of clients
 - **[Budget Alerts & Forecasting](BUDGET_ALERTS_AND_FORECASTING.md)** — Monitor project budgets
 - **[Command Palette](COMMAND_PALETTE_USAGE.md)** — Keyboard shortcuts and quick actions
 - **[Bulk Time Entry](BULK_TIME_ENTRY_README.md)** — Create multiple time entries at once

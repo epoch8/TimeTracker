@@ -176,6 +176,7 @@
         </div>
         {% endif %}
 
+        {% include "prepayments/_client_card.html" %}
         {% if prepaid_overview %}
         <div class="bg-card-light dark:bg-card-dark p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm">
             <h2 class="text-lg font-semibold mb-4">{{ _('Prepaid Hours') }}</h2>

@@ -64,7 +64,9 @@ window.ttPostIssuing = async function (url, fields) {
     answer = await send(answer.data.printed_number);
   }
   if (!answer.response.ok || answer.data.success === false) {
-    throw new Error(answer.data.message || answer.data.error || ('HTTP ' + answer.response.status));
+    const error = new Error(answer.data.message || answer.data.error || ('HTTP ' + answer.response.status));
+    error.issued = Boolean(answer.data.issued);  // the invoice was issued, but the email was not sent
+    throw error;
   }
   return answer.data;
 };

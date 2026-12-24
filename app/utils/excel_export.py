@@ -647,6 +647,7 @@ def create_payments_list_excel(payments, currency=None):
         "Gateway Transaction ID",
         "Notes",
         "Created At",
+        "From Prepayment",
     ]
 
     # Write headers with styling
@@ -675,6 +676,7 @@ def create_payments_list_excel(payments, currency=None):
             payment.gateway_transaction_id or "",
             payment.notes or "",
             (convert_app_datetime_to_user(payment.created_at).strftime("%Y-%m-%d %H:%M") if payment.created_at else ""),
+            "Yes" if payment.is_prepayment_draw else "",
         ]
 
         for col_num, value in enumerate(data, 1):
@@ -707,19 +709,24 @@ def create_payments_list_excel(payments, currency=None):
     ws.cell(row=last_row + 1, column=1, value="Summary")
     ws.cell(row=last_row + 1, column=1).font = Font(bold=True)
 
-    completed_count = sum(1 for p in payments if p.status == "completed")
+    # The money of a prepayment came in earlier: what was paid from it is a sum of its own
+    received = [p for p in payments if not p.is_prepayment_draw]
+    from_prepayments = [p for p in payments if p.is_prepayment_draw and p.status == "completed"]
+    completed_count = sum(1 for p in received if p.status == "completed")
 
     amounts = {
         "Total Amount:": lambda p: p.amount,
         "Total Gateway Fees:": lambda p: p.gateway_fee,
         "Total Net Amount:": lambda p: p.net_amount or p.amount,
     }
-    total = sum_in_currency(payments, amounts, lambda p: p.payment_date, currency)
-    next_row = _write_currency_totals(ws, last_row + 2, payments, amounts, total)
+    total = sum_in_currency(received, amounts, lambda p: p.payment_date, currency)
+    next_row = _write_currency_totals(ws, last_row + 2, received, amounts, total)
     ws.cell(row=next_row, column=1, value="Total Payments:")
-    ws.cell(row=next_row, column=2, value=len(payments))
+    ws.cell(row=next_row, column=2, value=len(received))
     ws.cell(row=next_row + 1, column=1, value="Completed Payments:")
     ws.cell(row=next_row + 1, column=2, value=completed_count)
+    if from_prepayments:
+        _write_currency_totals(ws, next_row + 2, from_prepayments, {"Paid From Prepayments:": lambda p: p.amount})
 
     # Save to BytesIO
     output = io.BytesIO()

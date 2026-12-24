@@ -1,5 +1,5 @@
 {# Before you issue: only what needs attention, each with a link to its block #}
-{% set attention = zero_rate_lines|length + running_entries|length + (1 if new_entries else 0) + pending_expenses|length + non_billable_items|length + not_logged|length + missing_receipts|length + missing_bills|length + not_converted_texts|length + corrected_rates|length %}
+{% set attention = zero_rate_lines|length + running_entries|length + (1 if new_entries else 0) + pending_expenses|length + non_billable_items|length + not_logged|length + missing_receipts|length + missing_bills|length + not_converted_texts|length + (1 if prepayment and (prepayment.other_currency or prepayment.other_work) else 0) + (1 if pdf_hides_prepayment else 0) + corrected_rates|length %}
 {% if attention %}
 <section id="beforeIssue" class="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-xl p-4 text-sm text-amber-900 dark:text-amber-100">
     <h2 class="font-semibold mb-2">{{ ngettext('Before you issue · %(num)d thing to look at', 'Before you issue · %(num)d things to look at', attention) }}</h2>
@@ -16,6 +16,23 @@
             {% if step_one_url %}<a href="{{ step_one_url }}?renew_rates=1#stepOneRates" class="underline whitespace-nowrap">{{ _('Use this rate') }}</a>{% endif %}
         </li>
         {% endfor %}
+        {% if prepayment and prepayment.other_currency %}
+        <li class="flex justify-between gap-4" data-warning="prepayment-currency">
+            <span><i class="fas fa-exclamation-triangle mr-1"></i>{% if prepayment.left is not none %}{{ _('A prepayment of %(amount)s %(currency)s is available. Choose %(currency)s as the currency to pay this invoice from it.', amount=prepayment.left|format_money, currency=prepayment.currency) }}{% else %}{{ _('The client has a prepayment in %(currency)s. Choose %(currency)s as the currency to pay this invoice from it.', currency=prepayment.currency) }}{% endif %}</span>
+            <a href="{{ step_one_url }}" class="underline whitespace-nowrap">{{ _('Go to step 1') }}</a>
+        </li>
+        {% endif %}
+        {% if prepayment and prepayment.other_work %}
+        <li class="flex justify-between gap-4" data-warning="prepayment-project">
+            <span><i class="fas fa-exclamation-triangle mr-1"></i>{{ prepayment.refusal }}</span>
+            <a href="{{ step_one_url }}" class="underline whitespace-nowrap">{{ _('Go to step 1') }}</a>
+        </li>
+        {% endif %}
+        {% if pdf_hides_prepayment %}
+        <li class="flex justify-between gap-4" data-warning="prepayment-pdf">
+            <span><i class="fas fa-exclamation-triangle mr-1"></i>{{ _('The PDF template of this invoice shows the total, but not what is paid from the prepayment. Look at the PDF before you send it.') }}</span>
+        </li>
+        {% endif %}
         {% for item in zero_rate_lines %}
         <li class="flex justify-between gap-4" data-warning="zero-rate">
             <span><i class="fas fa-exclamation-triangle mr-1"></i>{{ _('"%(line)s" is billed at a rate of 0.', line=item.description|truncate(60)) }}</span>

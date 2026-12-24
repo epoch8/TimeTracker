@@ -2,7 +2,7 @@
 Service for the currency of clients and projects.
 
 A project uses its own currency, else its client's. Amounts already entered are in that currency and are
-never converted, so it can be filled in once and is no longer changed when there are hours or documents.
+never converted, so it can be filled in once and is no longer changed when there are hours, documents or a prepayment.
 """
 
 from collections import Counter
@@ -13,7 +13,7 @@ from flask_babel import ngettext
 from sqlalchemy.orm import Query
 
 from app import db
-from app.models import Client, Expense, Invoice, Project, ProjectCost, RecurringInvoice, TimeEntry
+from app.models import Client, Expense, Invoice, Prepayment, Project, ProjectCost, RecurringInvoice, TimeEntry
 from app.repositories import ProjectRepository
 from app.utils.hour_rates import hours_in_other_currency
 from app.utils.invoice_currency import clean_currency_code
@@ -62,20 +62,21 @@ class ProjectCurrencyService:
 
         # With the row locked, a time entry or document that is saved first is counted by the check
         ProjectRepository().lock(project)
-        used = [model.query.filter_by(project_id=project.id) for model in (TimeEntry, Invoice, Expense, ProjectCost)]
+        documents = (TimeEntry, Invoice, Expense, ProjectCost, Prepayment)
+        used = [model.query.filter_by(project_id=project.id) for model in documents]
         if not self._any(used):
             return None
         return self._blocked(
             _(
-                "This project already has hours or documents, so its currency (%(currency)s) cannot be changed. "
-                "Create a new project for work in another currency.",
+                "This project already has hours, documents or a prepayment, so its currency (%(currency)s) "
+                "cannot be changed. Create a new project for work in another currency.",
                 currency=project.budget_currency(),
             )
         )
 
     def client_change_error(self, client: Client, currency_code: Any) -> Optional[Dict[str, Any]]:
         """
-        Why the client cannot get this currency. Any hours or documents of the client keep the present one.
+        Why the client cannot get this currency. Its hours, documents and prepayments keep the present one.
 
         Returns:
             dict with 'success', 'message' and 'error' keys, or None when the currency can be saved
@@ -89,12 +90,13 @@ class ProjectCurrencyService:
             Invoice.query.filter_by(client_id=client.id),
             Expense.query.filter(db.or_(Expense.client_id == client.id, Expense.project_id.in_(projects))),
             ProjectCost.query.filter(ProjectCost.project_id.in_(projects)),
+            Prepayment.query.filter_by(client_id=client.id),
         ]
         if not self._any(used):
             return None
         return self._blocked(
             _(
-                "This client already has hours or documents, so its currency cannot be changed. "
+                "This client already has hours, documents or a prepayment, so its currency cannot be changed. "
                 "Set the currency on the project instead."
             )
         )

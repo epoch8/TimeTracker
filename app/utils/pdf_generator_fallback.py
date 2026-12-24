@@ -19,6 +19,7 @@ from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Tabl
 from app.models import Settings
 from app.utils.invoice_currency import billed_expenses
 from app.utils.invoice_numbering import pdf_display_number
+from app.utils.invoice_prepayment import prepayment_amounts
 from app.utils.pdf_fonts import ensure_pdf_fonts_registered, resolve_font
 from app.utils.pdf_watermark import make_page_callback, should_draw_watermark
 
@@ -336,6 +337,13 @@ class InvoicePDFGeneratorFallback:
             )
 
         data.append(["", "", _("Total Amount:"), self._format_currency(self.invoice.total_amount)])
+        prepayment = prepayment_amounts(self.invoice, self.invoice.total_amount).rows()
+        first = len(data)
+        data.extend([f"{label}:", "", "", self._format_currency(amount)] for label, amount in prepayment)
+        # Longer than the other labels: they take three columns
+        wide = [("SPAN", (0, row), (2, row)) for row in range(first, len(data))]
+        if wide:
+            wide.append(("ALIGN", (0, first), (0, -1), "RIGHT"))
 
         # Create table
         table = Table(data, colWidths=[9 * cm, 3 * cm, 3 * cm, 3 * cm], repeatRows=1)
@@ -349,10 +357,11 @@ class InvoicePDFGeneratorFallback:
                     ("FONTNAME", (0, 0), (-1, 0), resolve_font("Helvetica-Bold")),
                     ("FONTSIZE", (0, 0), (-1, 0), 12),
                     ("BOTTOMPADDING", (0, 0), (-1, 0), 12),
-                    ("BACKGROUND", (0, -3), (-1, -1), colors.HexColor("#eef2ff")),
-                    ("FONTNAME", (0, -3), (-1, -1), resolve_font("Helvetica-Bold")),
+                    ("BACKGROUND", (0, first - 3), (-1, -1), colors.HexColor("#eef2ff")),
+                    ("FONTNAME", (0, first - 3), (-1, -1), resolve_font("Helvetica-Bold")),
                     ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#e2e8f0")),
                     ("BOX", (0, 0), (-1, -1), 0.8, colors.HexColor("#e2e8f0")),
+                    *wide,
                 ]
             )
         )

@@ -10,7 +10,7 @@ The Invoice Generation feature completes the billing workflow in TimeTracker: tu
 - **Two-step create** — **New invoice** opens step 1 at `/invoices/new` (`/invoices/create` redirects there with `project_id` / `client_id`): client, **Who bills whom**, period, projects, hours layout, expenses & costs, then **Create draft**
 - **Draft page** — Hours lines with the time entries under each; edit lines in place; **Non-billable** / **×** per entry; expenses and project costs blocks; **Before you issue**; **Mark as issued**
 - **Statuses** — Draft, **Issued**, Sent, Paid, Overdue, Cancelled (list filter for Issued)
-- **Cancel and reissue** — Correct menu for issued/sent/overdue invoices without payments; or only cancel to return hours/costs to unbilled
+- **Cancel and reissue** — Correct menu for issued/sent/overdue invoices without payments, and for those paid in full from a [prepayment](PAYMENT_TRACKING.md#paying-invoices) and without a credit note; or only cancel to return hours/costs to unbilled
 - **Unique numbering** — Entity format (`{YYYY}` / `{YY}` / `{MM}` / `{DD}` / `{SEQ}`) or Settings; taken numbers refuse save with **Use next free**
 - **Per-invoice currency** — Create/edit Currency select; defaults from the client's last invoice, else the currency of the selected projects or of the client, else Settings; amounts in another currency are [converted](#invoices-in-another-currency)
 

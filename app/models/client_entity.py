@@ -49,9 +49,12 @@ class ClientEntity(db.Model):
         return " · ".join(p for p in (self.legal_name, self.country) if p)
 
     def is_used(self):
+        """Whether an invoice is billed to the entity or a prepayment came from it."""
         from app.models.invoice import Invoice
+        from app.models.prepayment import PrepaymentReceipt
 
-        return db.session.query(Invoice.id).filter(Invoice.client_entity_id == self.id).first() is not None
+        used = [model.query.filter_by(client_entity_id=self.id).exists() for model in (Invoice, PrepaymentReceipt)]
+        return db.session.query(db.or_(*used)).scalar()
 
     def buyer_snapshot(self):
         """The "Bill to" details, copied into the invoice."""

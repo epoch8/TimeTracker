@@ -42,6 +42,8 @@ TRACKED_MODELS = [
     "User",
     "Expense",
     "Payment",
+    "Prepayment",
+    "PrepaymentReceipt",
     "Settings",
     "Comment",
     "ProjectCost",

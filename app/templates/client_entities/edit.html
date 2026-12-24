@@ -60,7 +60,7 @@
                 <div class="absolute left-0 bottom-full mb-2 z-20 w-64 rounded-lg border border-border-light dark:border-border-dark bg-card-light dark:bg-card-dark shadow-lg p-1">
                     <button type="submit" form="entityArchiveForm" class="w-full text-left px-3 py-2 rounded hover:bg-background-light dark:hover:bg-background-dark text-sm">{{ _('Restore') if not entity.is_active else _('Archive') }}</button>
                     {% if entity.is_used() %}
-                    <button type="button" disabled class="w-full text-left px-3 py-2 text-sm text-text-muted-light dark:text-text-muted-dark cursor-not-allowed">{{ _('Delete') }}<span class="block text-xs">{{ _('Used on invoices, archive it instead') }}</span></button>
+                    <button type="button" disabled class="w-full text-left px-3 py-2 text-sm text-text-muted-light dark:text-text-muted-dark cursor-not-allowed">{{ _('Delete') }}<span class="block text-xs">{{ _('Used on invoices or prepayments, archive it instead') }}</span></button>
                     {% else %}
                     <button type="submit" form="entityDeleteForm" class="w-full text-left px-3 py-2 rounded hover:bg-background-light dark:hover:bg-background-dark text-sm text-red-600 dark:text-red-400">{{ _('Delete') }}</button>
                     {% endif %}

@@ -65,8 +65,9 @@ class MetricsService:
             .filter(ProjectCost.cost_date >= start_date, ProjectCost.cost_date <= end_date)
             .group_by(ProjectCost.project_id, ProjectCost.currency_code)
         )
+        # Work paid from a prepayment is revenue of the project
         payment_rows = PaymentRepository().get_totals_by_currency(
-            start_date, end_date, group_by=[Invoice.project_id], status="completed"
+            start_date, end_date, group_by=[Invoice.project_id], status="completed", with_prepayments=True
         )
         money_by_project: Dict[int, List[Any]] = defaultdict(list)
         for row in [*expense_q.all(), *cost_q.all(), *payment_rows]:

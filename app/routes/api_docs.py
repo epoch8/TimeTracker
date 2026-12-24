@@ -541,7 +541,9 @@ Example: `2024-01-15T14:30:00Z`
                         "200": {"description": "Project updated"},
                         "400": {"description": "Invalid currency"},
                         "404": {"description": "Project not found"},
-                        "409": {"description": "The currency cannot be changed: the project has hours or documents"},
+                        "409": {
+                            "description": "Hours, documents or a prepayment fix the currency, a prepayment also the client"
+                        },
                     },
                 },
                 "delete": {
@@ -1145,7 +1147,7 @@ Example: `2024-01-15T14:30:00Z`
                         "200": {"description": "Client updated"},
                         "400": {"description": "Validation error"},
                         "404": {"description": "Client not found"},
-                        "409": {"description": "The currency cannot be changed: the client has hours or documents"},
+                        "409": {"description": "The currency is fixed: the client has hours, documents or prepayments"},
                     },
                 },
             },

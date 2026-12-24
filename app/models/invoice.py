@@ -114,6 +114,19 @@ class Invoice(db.Model):
     printed_number = db.Column(db.String(50), nullable=True)
     printed_number_edited = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
 
+    # The client's prepayment to pay the invoice from; empty: it is not paid from one. It stays when the money is
+    # given back, so that the invoice can be paid from it again. The amounts are fixed when the invoice is paid:
+    # what was taken, what the client still had to pay, and what was left in the prepayment.
+    prepayment_id = db.Column(
+        db.Integer,
+        db.ForeignKey("prepayments.id", name="fk_invoices_prepayment_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    prepayment_drawn = db.Column(db.Numeric(12, 2), nullable=True)
+    prepayment_amount_due = db.Column(db.Numeric(12, 2), nullable=True)
+    prepayment_balance_after = db.Column(db.Numeric(12, 2), nullable=True)
+
     # How hours become lines (see app.utils.invoice_time_entry_items) and the period billed
     period_start = db.Column(db.Date, nullable=True)
     period_end = db.Column(db.Date, nullable=True)
@@ -275,6 +288,20 @@ class Invoice(db.Model):
         """What is still owed, with late fees and less issued credit notes. Below zero: overpaid."""
         late_fee = Decimal(str(self.late_fee_amount or 0))
         return self.total_amount + late_fee - (self.amount_paid or 0) - self.issued_credits_total
+
+    @property
+    def prepaid_amount(self) -> Decimal:
+        """What of the invoice is paid from the client's prepayment now; without what was given back to it."""
+        from app.models.payments import Payment
+
+        draws = self.payments.filter(~Payment.client_money(), Payment.status == "completed")
+        return draws.with_entities(db.func.sum(Payment.amount)).scalar() or Decimal("0")
+
+    @property
+    def client_paid_amount(self) -> Decimal:
+        """What the client paid for this invoice itself: the amount paid without what came from a prepayment."""
+        paid = self.amount_paid or Decimal("0")
+        return paid - self.prepaid_amount if paid else paid
 
     @property
     def payment_percentage(self):
@@ -599,6 +626,7 @@ class Invoice(db.Model):
             "buyer_reference": self.buyer_reference,
             "client_id": self.client_id,
             "quote_id": self.quote_id,
+            "prepayment_id": self.prepayment_id,
             "issue_date": self.issue_date.isoformat() if self.issue_date else None,
             "due_date": self.due_date.isoformat() if self.due_date else None,
             "status": self.status,

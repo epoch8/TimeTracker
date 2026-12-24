@@ -11,6 +11,7 @@ from sqlalchemy.orm import joinedload
 
 from app import db, log_event, track_event
 from app.models import Client, Invoice, Payment, User
+from app.services.invoice_prepayment_service import InvoicePrepaymentService
 from app.services.payment_service import (
     NOT_RECEIVED_STATUSES,
     PaymentChange,
@@ -21,6 +22,7 @@ from app.services.payment_service import (
     payment_currency,
     payment_currency_error,
     payment_update_error,
+    prepayment_draw_error,
 )
 from app.utils.db import safe_commit
 from app.utils.excel_export import create_payments_list_excel
@@ -61,6 +63,15 @@ def _flash_bulk_result(result: Dict[str, Any]) -> None:
                 "Skipped %(num)d payment: not in the currency of the invoice",
                 "Skipped %(num)d payments: not in the currency of the invoice",
                 result["other_currency"],
+            ),
+            "warning",
+        )
+    if result["from_prepayment"]:
+        flash(
+            ngettext(
+                "Skipped %(num)d payment made from a prepayment",
+                "Skipped %(num)d payments made from a prepayment",
+                result["from_prepayment"],
             ),
             "warning",
         )
@@ -126,14 +137,15 @@ def list_payments():
     query = query.options(joinedload(Payment.invoice))
     payments = query.order_by(Payment.payment_date.desc(), Payment.created_at.desc()).all()
 
-    # Calculate summary statistics
-    total_payments = len(payments)
+    # Calculate summary statistics. A payment from a prepayment is in the list, but that money came in earlier
+    received = [payment for payment in payments if not payment.is_prepayment_draw]
+    total_payments = len(received)
 
     # Status breakdown
-    completed_payments = [p for p in payments if p.status == "completed"]
-    pending_payments = [p for p in payments if p.status == "pending"]
-    failed_payments = [p for p in payments if p.status == "failed"]
-    refunded_payments = [p for p in payments if p.status == "refunded"]
+    completed_payments = [p for p in received if p.status == "completed"]
+    pending_payments = [p for p in received if p.status == "pending"]
+    failed_payments = [p for p in received if p.status == "failed"]
+    refunded_payments = [p for p in received if p.status == "refunded"]
 
     amounts = {
         "total_amount": lambda p: p.amount,
@@ -143,7 +155,7 @@ def list_payments():
         "pending_amount": lambda p: p.amount if p.status == "pending" else 0,
         "refunded_amount": lambda p: p.amount if p.status == "refunded" else 0,
     }
-    by_currency = sum_by_currency(payments, amounts)
+    by_currency = sum_by_currency(received, amounts)
     summary = {
         "total_payments": total_payments,
         "completed_count": len(completed_payments),
@@ -151,7 +163,7 @@ def list_payments():
         "failed_count": len(failed_payments),
         "refunded_count": len(refunded_payments),
         "by_currency": by_currency,
-        "total": sum_in_currency(payments, amounts, lambda p: p.payment_date, request.args.get("currency")),
+        "total": sum_in_currency(received, amounts, lambda p: p.payment_date, request.args.get("currency")),
         # One number each only while all amounts are in one currency, else None
         **{
             name: None if amount is None else float(amount)
@@ -293,6 +305,14 @@ def create_payment():
             invoices = get_user_invoices()
             return render_template("payments/create.html", invoices=invoices, selected_invoice=invoice), 409
 
+        prepayments, extra = InvoicePrepaymentService(), Decimal("0")
+        if request.form.get("extra_to_prepayment") and status == "completed":
+            amount, extra = prepayments.split_payment(invoice, amount)
+            if not amount:
+                flash(_("This invoice is already paid. If it is other money, record it on the client page."), "error")
+                invoices = get_user_invoices()
+                return render_template("payments/create.html", invoices=invoices, selected_invoice=invoice), 409
+
         # Create payment
         payment = Payment(
             invoice_id=invoice_id,
@@ -320,6 +340,13 @@ def create_payment():
         if not _flash_payment_change(change):
             invoices = get_user_invoices()
             return render_template("payments/create.html", invoices=invoices), 409
+        if extra:
+            recorded = prepayments.record_extra(invoice, amount, extra, payment_date, current_user)
+            if not recorded["success"]:
+                db.session.rollback()
+                flash(recorded["message"], "error")
+                invoices, code = get_user_invoices(), 403 if recorded["error"] == "forbidden" else 409
+                return render_template("payments/create.html", invoices=invoices, selected_invoice=invoice), code
 
         # Warn (but allow) when payment exceeds outstanding balance
         if status == "completed" and invoice.payment_status == "overpaid" and amount > outstanding:
@@ -350,6 +377,8 @@ def create_payment():
         )
 
         flash(f"Payment of {amount} {currency or invoice.currency_code} recorded successfully", "success")
+        if extra:
+            flash(recorded["message"], "success")
         return redirect(url_for("payments.view_payment", payment_id=payment.id))
 
     # GET request - show form
@@ -381,6 +410,10 @@ def edit_payment(payment_id):
     if not current_user.is_admin and payment.invoice.created_by != current_user.id:
         flash(_("You do not have permission to edit this payment"), "error")
         return redirect(url_for("payments.list_payments"))
+    draw_error = prepayment_draw_error(payment)
+    if draw_error:
+        flash(draw_error, "error")
+        return redirect(url_for("payments.view_payment", payment_id=payment_id))
 
     if request.method == "POST":
         invoice = payment.invoice
@@ -586,7 +619,7 @@ def payment_stats():
         except ValueError:
             pass
 
-    payments = query.options(joinedload(Payment.invoice)).all()
+    payments = query.filter(Payment.client_money()).options(joinedload(Payment.invoice)).all()
 
     # Calculate statistics
     amounts = {

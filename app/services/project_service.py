@@ -8,6 +8,7 @@ from app import db
 from app.constants import ProjectStatus, WebhookEvent
 from app.models import Project, TimeEntry
 from app.repositories import ClientRepository, ProjectRepository
+from app.services.prepayment_service import PrepaymentService
 from app.services.project_currency_service import ProjectCurrencyService
 from app.utils.db import safe_commit
 from app.utils.event_bus import emit_event
@@ -167,6 +168,9 @@ class ProjectService:
         currency_error = self.currency_service.project_change_error(project, kwargs)
         if currency_error:
             return currency_error
+        move_error = PrepaymentService().project_move_error(project, kwargs)
+        if move_error:
+            return move_error
         currency_before = project.effective_currency
 
         # Update fields

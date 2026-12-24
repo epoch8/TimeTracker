@@ -135,7 +135,7 @@ Projects and clients track `created_by` for workspace isolation. Rows with `crea
 - `edit_invoices`
 - `delete_invoices`
 - `send_invoices`
-- `manage_payments`
+- `manage_payments` (needed for [prepayments](PAYMENT_TRACKING.md#prepayments) of clients)
 
 #### Reports
 - `view_own_reports`

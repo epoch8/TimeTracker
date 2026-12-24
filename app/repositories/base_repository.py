@@ -129,6 +129,29 @@ class BaseRepository(Generic[ModelType]):
                 setattr(instance, key, value)
         return instance
 
+    @staticmethod
+    def hold(instance: Any) -> bool:
+        """
+        Hold a row until the transaction ends. Another request that holds it waits, and then reads what is saved here.
+
+        An ``UPDATE`` that changes nothing, because SQLite ignores ``SELECT ... FOR UPDATE``.
+
+        Args:
+            instance: Model instance with an ``updated_at`` column
+
+        Returns:
+            False if somebody has just deleted the row
+        """
+        db.session.flush()
+        model = type(instance)
+        held = db.session.execute(
+            db.update(model)
+            .where(model.id == instance.id)
+            .values(updated_at=model.updated_at)
+            .execution_options(synchronize_session=False)
+        )
+        return held.rowcount == 1
+
     def delete(self, instance: ModelType) -> bool:
         """
         Delete a record.

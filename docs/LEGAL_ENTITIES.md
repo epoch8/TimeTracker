@@ -57,7 +57,7 @@ Filled into a new invoice from this entity, and still editable on the invoice:
 
 ### Archive and delete
 
-An entity can be deleted until an invoice uses it. After that, archive it: an archived entity is not offered for new invoices, and its invoices keep it.
+An entity can be deleted until an invoice or a [prepayment](PAYMENT_TRACKING.md#prepayments) uses it. After that, archive it: an archived entity is not offered for new invoices, and its invoices keep it.
 
 ## Client legal entities (Bill to)
 
@@ -67,7 +67,7 @@ With `client_entities` on, the client page has a **Legal entities** card. Each e
 - **E-mail for invoices**;
 - a status (active or archived).
 
-Like the seller's entities, a client entity can be deleted until an invoice uses it, and archived after that. A client without legal entities is billed with its own details, as before.
+Like the seller's entities, a client entity can be deleted until an invoice or a prepayment uses it, and archived after that. A client without legal entities is billed with its own details, as before.
 
 ## On the invoice: Who bills whom
 

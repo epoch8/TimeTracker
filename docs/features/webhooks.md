@@ -48,7 +48,7 @@ Webhooks allow you to:
 - `invoice.updated` - An invoice is updated
 - `invoice.deleted` - An invoice is deleted
 - `invoice.sent` - An invoice is sent to a client
-- `invoice.paid` - An invoice is paid
+- `invoice.paid` - An invoice is paid. Not sent for an invoice paid from a [prepayment](../PAYMENT_TRACKING.md#paying-invoices), because the client paid earlier: `invoice.updated`, or `invoice.sent` when it was issued by sending the email, then has the `status` `paid`
 - `invoice.overdue` - An invoice becomes overdue
 
 ### Credit Note & Payment Events

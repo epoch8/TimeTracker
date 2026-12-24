@@ -111,7 +111,7 @@ def delete_entity(client_id, entity_id):
     client = _client_for_edit(client_id)
     entity = _entity_or_404(client, entity_id)
     if entity.is_used():
-        flash(_("Used on invoices, archive it instead"), "error")
+        flash(_("Used on invoices or prepayments, archive it instead"), "error")
         return redirect(url_for("client_entities.edit_entity", client_id=client.id, entity_id=entity.id))
     db.session.delete(entity)
     safe_commit("client_entity_delete", {"client_entity_id": entity_id})

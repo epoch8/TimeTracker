@@ -9,6 +9,7 @@ from flask import Blueprint, Response, current_app, g, jsonify, request, send_fi
 
 from app import db
 from app.routes.api_v1_common import CONVERSION_ERRORS, _parse_date
+from app.services.invoice_prepayment_service import PREPAYMENT_STATUS_ERRORS
 from app.utils.api_auth import require_api_token
 from app.utils.api_responses import error_response, validation_error_response
 
@@ -24,7 +25,9 @@ ERROR_STATUS_CODES = {
 
 
 def _issue_before_send_api(invoice):
-    """Issue a draft numbered by its series before it is sent; None, or the 409 / error response.
+    """Issue a draft numbered by its series, or paid from a prepayment, before it is sent.
+
+    Returns None, or the 409 / error response.
 
     A printed number the client already has: 409 ``duplicate_printed_number`` with the details; send
     again with ``confirm_duplicate_printed_number=<that printed number>`` to issue anyway.
@@ -40,7 +43,9 @@ def _issue_before_send_api(invoice):
         return None
     number_error = failed.get("number_error")
     if number_error is None:
-        return error_response("Could not issue the invoice", status_code=409, error_code=failed.get("error"))
+        told = failed.get("error") == "prepayment_not_applicable"
+        message = failed["message"] if told else "Could not issue the invoice"
+        return error_response(message, status_code=409, error_code=failed.get("error"))
     payload = number_error.payload()
     return error_response(
         payload.pop("message"), error_code=payload.pop("error"), status_code=409, details=payload or None
@@ -213,9 +218,6 @@ def update_invoice(invoice_id):
     if "buyer_reference" in data:
         result["invoice"].buyer_reference = data["buyer_reference"]
         direct_dirty = True
-    if "tax_rate" in update_kwargs and result["invoice"].status == "draft":
-        result["invoice"].calculate_totals()
-        direct_dirty = True
     if direct_dirty:
         db.session.commit()
         try:
@@ -246,6 +248,8 @@ def delete_invoice(invoice_id):
         invoice_id=invoice.id, user_id=g.api_user.id, status="cancelled", _allow_status=True
     )
     if not result.get("success"):
+        if result.get("error") in PREPAYMENT_STATUS_ERRORS:
+            return error_response(result["message"], error_code=result["error"], status_code=409)
         return error_response(result.get("message", "Could not cancel invoice"), status_code=400)
     return jsonify({"message": "Invoice cancelled successfully"})
 
@@ -650,6 +654,7 @@ def send_invoice_email_api(invoice_id):
     subject = (data.get("subject") or "").strip() or None
     custom_message = (data.get("custom_message") or data.get("message") or "").strip() or None
     email_template_id = data.get("email_template_id")
+    was_draft = invoice.status == "draft"
     issue_err = _issue_before_send_api(invoice)
     if issue_err:
         return issue_err
@@ -664,6 +669,7 @@ def send_invoice_email_api(invoice_id):
             custom_message=custom_message,
             email_template_id=email_template_id,
             subject=subject,
+            was_draft=was_draft,
         )
     except Exception as e:
         current_app.logger.error("API invoice email failed: %s: %s", type(e).__name__, e)

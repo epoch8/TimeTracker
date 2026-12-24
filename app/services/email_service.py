@@ -9,6 +9,7 @@ from flask import current_app, render_template
 from app.models import Invoice
 from app.repositories import InvoiceRepository
 from app.utils.email import send_email
+from app.utils.invoice_prepayment import prepayment_amounts_today
 
 
 class EmailService:
@@ -53,7 +54,9 @@ class EmailService:
 
         # Render email template
         try:
-            html_body = render_template("email/invoice.html", invoice=invoice, message=message)
+            html_body = render_template(
+                "email/invoice.html", invoice=invoice, message=message, prepayment=prepayment_amounts_today(invoice)
+            )
         except Exception:
             # Fallback to simple text
             html_body = f"""

@@ -218,7 +218,7 @@ def toggle_archive(entity_id):
 def delete(entity_id):
     entity = BillingEntity.query.get_or_404(entity_id)
     if entity.is_used():
-        flash(_("Used on invoices, archive it instead"), "error")
+        flash(_("Used on invoices or prepayments, archive it instead"), "error")
         return redirect(url_for("billing_entities.index", entity_id=entity.id))
     db.session.delete(entity)
     safe_commit("billing_entity_delete", {"billing_entity_id": entity_id})

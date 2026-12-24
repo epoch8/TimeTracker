@@ -10,6 +10,7 @@ import html
 import logging
 import re
 from datetime import date
+from typing import Any
 
 from app import db
 
@@ -444,7 +445,7 @@ def default_issue_date():
     return _default()
 
 
-def _module_on_by_settings(module_id, settings):
+def module_on_by_settings(module_id: str, settings: Any) -> bool:
     """Whether a module is on for the whole instance (Settings only, whoever is signed in)."""
     from app.utils.module_registry import ModuleCategory, ModuleRegistry
 
@@ -456,7 +457,7 @@ def _module_on_by_settings(module_id, settings):
     disabled = getattr(settings, "disabled_module_ids", None) or []
     if isinstance(disabled, list) and module_id in disabled:
         return False
-    return all(_module_on_by_settings(dep, settings) for dep in module.dependencies)
+    return all(module_on_by_settings(dep, settings) for dep in module.dependencies)
 
 
 def _numbering_settings():
@@ -473,7 +474,7 @@ def numbering_on(settings=None):
     """
     try:
         settings = settings if settings is not None else _numbering_settings()
-        return _module_on_by_settings(MODULE_ID, settings)
+        return module_on_by_settings(MODULE_ID, settings)
     except Exception:
         return False
 
@@ -488,7 +489,7 @@ def bill_to_entity_id(invoice, settings=None):
         return None
     try:
         settings = settings if settings is not None else _numbering_settings()
-        return entity_id if _module_on_by_settings(CLIENT_ENTITIES_MODULE_ID, settings) else None
+        return entity_id if module_on_by_settings(CLIENT_ENTITIES_MODULE_ID, settings) else None
     except Exception:
         return None
 
@@ -878,7 +879,7 @@ def will_be_number(invoice, cache):
     if "on" not in cache:
         settings = _numbering_settings()
         cache["on"] = numbering_on(settings)
-        cache["bill_to_on"] = _module_on_by_settings(CLIENT_ENTITIES_MODULE_ID, settings)
+        cache["bill_to_on"] = module_on_by_settings(CLIENT_ENTITIES_MODULE_ID, settings)
         cache["next"] = {}
         if cache["on"]:
             with db.session.no_autoflush:
@@ -1329,10 +1330,15 @@ def issue_error_text(error):
 
 
 def number_before_sending(invoice):
-    """True when a draft must be issued, its number committed, before its PDF or e-invoice is built."""
+    """True when a draft must be issued, and that committed, before its PDF or e-invoice is built.
+
+    The document then has the number of its series and what issuing took from the prepayment.
+    """
     if invoice is None or (invoice.status or "draft") != "draft":
         return False
-    if is_draft_placeholder(invoice.invoice_number):
+    from app.services.invoice_prepayment_service import InvoicePrepaymentService
+
+    if is_draft_placeholder(invoice.invoice_number) or InvoicePrepaymentService().chosen(invoice):
         return True
     return bool(invoice.billing_entity_id) and numbering_on() and entity_has_series(invoice.billing_entity_id)
 
@@ -1710,7 +1716,7 @@ def save_next_seqs(series, next_seqs):
 
 def client_entities_on():
     """Whether the Client legal entities module is on (Settings only): series may be for a Bill to."""
-    return _module_on_by_settings(CLIENT_ENTITIES_MODULE_ID, _numbering_settings())
+    return module_on_by_settings(CLIENT_ENTITIES_MODULE_ID, _numbering_settings())
 
 
 def client_entity_choices(client_ids):
@@ -1839,7 +1845,7 @@ def number_preview_payload(
     if entity is None or not numbers_by_series(entity):
         return {"series": False}
     settings = _numbering_settings()
-    bill_to = client_entity_id if _module_on_by_settings(CLIENT_ENTITIES_MODULE_ID, settings) else None
+    bill_to = client_entity_id if module_on_by_settings(CLIENT_ENTITIES_MODULE_ID, settings) else None
     series = resolve_series(entity.id, client_id, bill_to)
     if series is None:
         return {"series": False, "settings_number": True}

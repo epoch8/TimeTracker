@@ -235,7 +235,79 @@ Invoice is marked as paid
 - `amount` (number): Payment amount
 - `timestamp` (datetime): Payment timestamp
 
-**Triggered:** When invoice status is changed to "paid"
+**Triggered:** When invoice status is changed to "paid". Not when the invoice is paid from a [prepayment](PAYMENT_TRACKING.md#paying-invoices): the webhook `invoice.updated`, or `invoice.sent` when the invoice was issued by sending the email, then has the `status` `paid`
+
+## Prepayment Events
+
+### `prepayment.created`
+First money of a new prepayment is recorded
+
+**Properties:**
+- `user_id` (string): User who recorded the money
+- `client_id` (string): Client ID
+- `timestamp` (datetime): Creation timestamp
+
+**Triggered:** When a prepayment is recorded on the client page
+
+### `prepayment.receipt_added`
+Money received or returned is added to a prepayment
+
+**Properties:**
+- `user_id` (string): User who added the record
+- `client_id` (string): Client ID
+- `timestamp` (datetime): Creation timestamp
+
+**Triggered:** When money received or a refund is recorded for an existing prepayment
+
+### `prepayment.receipt_changed`
+Record of a prepayment is corrected
+
+**Properties:**
+- `user_id` (string): User who changed the record
+- `client_id` (string): Client ID
+- `timestamp` (datetime): Update timestamp
+
+**Triggered:** When a record is edited
+
+### `prepayment.receipt_deleted`
+Record of a prepayment is deleted
+
+**Properties:**
+- `user_id` (string): User who deleted the record
+- `client_id` (string): Client ID
+- `timestamp` (datetime): Deletion timestamp
+
+**Triggered:** When a record is deleted
+
+### `prepayment.chosen`
+It is decided whether a draft is paid from the prepayment
+
+**Properties:**
+- `user_id` (string): User who decided
+- `invoice_id` (string): Invoice ID
+- `timestamp` (datetime): When it was decided
+
+**Triggered:** When **Use prepayment** or **Do not use** is pressed on a draft, not when a new draft has the prepayment chosen already
+
+### `prepayment.drawn`
+Issued invoice is paid from the prepayment
+
+**Properties:**
+- `user_id` (string): User who paid the invoice
+- `invoice_id` (string): Invoice ID
+- `timestamp` (datetime): Payment timestamp
+
+**Triggered:** When **Pay from prepayment** is pressed on an issued invoice. Money taken when a draft is issued is part of the issue and sends no event
+
+### `prepayment.returned`
+Money of an issued invoice goes back to the prepayment
+
+**Properties:**
+- `user_id` (string): User who returned the money
+- `invoice_id` (string): Invoice ID
+- `timestamp` (datetime): When the money was returned
+
+**Triggered:** When **Return to prepayment** is pressed on an issued invoice, not when the invoice is cancelled or credited
 
 ## Client Events
 
@@ -368,6 +440,9 @@ When adding new events:
 ## Changelog
 
 Maintain a changelog of event schema changes:
+
+### 2026-12-24
+- Added the prepayment events
 
 ### 2025-10-20
 - Initial event schema documentation

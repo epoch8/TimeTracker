@@ -11,7 +11,7 @@ from decimal import Decimal
 
 import pytest
 import requests
-from factories import ClientFactory, ExpenseFactory, ProjectFactory, TimeEntryFactory
+from factories import ClientFactory, ExpenseFactory, PrepaymentFactory, ProjectFactory, TimeEntryFactory
 from pypdf import PdfReader
 
 from app import db
@@ -794,3 +794,28 @@ def test_reissue_in_another_currency_can_be_paid_in_it(app, admin_user, admin_au
 
     assert paid["success"], paid
     assert (draft.status, issued.currency_code, str(issued.total_amount)) == ("paid", "USD", "1000.00")
+
+
+def test_converted_draft_is_paid_from_the_prepayment_in_its_new_currency(app, admin_user, admin_authenticated_client):
+    """The PDF prints the rate under what the prepayment paid, and not over it"""
+    _rate()
+    project = _hours(admin_user, _project("USD"), 10)
+    dollars, laris = (
+        PrepaymentFactory(client=project.client_obj, amount="9000", currency_code=code) for code in ("USD", "GEL")
+    )
+    db.session.commit()
+    invoice = _create(admin_authenticated_client, project, currency_code="USD")
+    assert invoice.prepayment_id == dollars.id
+
+    InvoiceService().update_invoice(invoice.id, admin_user.id, currency_code="GEL")
+    assert (invoice.prepayment_id, str(invoice.total_amount)) == (laris.id, "2585.70")
+    InvoiceService().transition_status(invoice, "issued", actor_id=admin_user.id)
+    db.session.commit()
+    assert (invoice.status, str(invoice.prepayment_drawn)) == ("paid", "2585.70")
+
+    heights = {}
+    pdf = admin_authenticated_client.get(f"/invoices/{invoice.id}/export/pdf").data
+    PdfReader(io.BytesIO(pdf)).pages[0].extract_text(
+        visitor_text=lambda text, _cm, place, *_font: heights.update({text.strip().split(":")[0]: place[5]})
+    )
+    assert heights["Exchange rate"] < heights["Prepayment left after this invoice"] - 8

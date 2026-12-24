@@ -1,6 +1,6 @@
 from datetime import datetime
 from decimal import Context, Decimal
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from babel.numbers import get_currency_name
 from sqlalchemy.orm import Session
@@ -27,6 +27,34 @@ def parse_rate(value: Any) -> Optional[Decimal]:
 def short_rate(rate: Decimal) -> str:
     """Return a calculated rate with five digits, as the published ones have, to show it to a person."""
     return f"{Context(prec=5).plus(rate).normalize():f}"
+
+
+class EnteredRate(NamedTuple):
+    """An exchange rate the way people write it, ``1 USD = 2.5857 GEL``, whichever of the two is converted."""
+
+    base: str
+    number: Decimal
+    quote: str
+
+    @classmethod
+    def usual(cls, base: str, rate: Decimal, quote: str) -> "EnteredRate":
+        """Write a calculated rate the way round in which its number is not below one, as banks do."""
+        return cls(base, rate, quote) if rate >= 1 else cls(quote, 1 / rate, base)
+
+    @classmethod
+    def from_text(cls, text: str) -> "EnteredRate":
+        """Read a rate that was kept as ``text``."""
+        _one, base, _is, number, quote = text.split()
+        return cls(base, Decimal(number), quote)
+
+    def convert(self, amount: Decimal, currency: str) -> Decimal:
+        """Return what an amount in one of the two currencies is worth in the other one, not rounded."""
+        return amount * self.number if currency == self.base else amount / self.number
+
+    @property
+    def text(self) -> str:
+        """The rate to show and to keep with the money: ``1 USD = 2.5857 GEL``."""
+        return f"1 {self.base} = {self.number.normalize():f} {self.quote}"
 
 
 def ensure_currency(code: str, session: Optional[Session] = None) -> None:

@@ -83,6 +83,7 @@ from .payroll_export_template import PayrollExportTemplate
 from .payroll_sync_log import PayrollSyncLog
 from .per_diem import PerDiem, PerDiemRate
 from .permission import Permission, Role
+from .prepayment import Prepayment, PrepaymentReceipt
 from .project import Project
 from .project_attachment import ProjectAttachment
 from .project_cost import ProjectCost
@@ -174,6 +175,8 @@ __all__ = [
     "ExchangeRate",
     "TaxRule",
     "Payment",
+    "Prepayment",
+    "PrepaymentReceipt",
     "PayrollExportTemplate",
     "PayrollSyncLog",
     "CreditNote",
