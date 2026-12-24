@@ -207,6 +207,26 @@ Users can have multiple roles. Their effective permissions will be the combinati
 2. Click **Manage Roles & Permissions**
 3. Scroll to "Current Effective Permissions" to see all permissions the user has
 
+### Workflow Rules
+
+A workflow rule acts for its owner, the user who created it, also when an admin tests the rule. An action on a project, a task or time needs what the owner would need to do it by hand:
+
+| Action | What the owner of the rule needs |
+|---|---|
+| `log_time` | Access to the project. The time is recorded for the owner |
+| `create_task` | Access to the project |
+| `update_status` of a task | To be its creator or an assignee, or to have edit permission for its project |
+| `assign_task` | To be the creator of the task, or to have edit permission for its project |
+| `update_status` of a project | Edit permission for the project; `archive_projects` is enough to archive or unarchive it |
+| `update_project` | Edit permission for the project |
+
+Admins can do all of this. An action that is refused saves nothing, and the reason is shown in the rule's execution history.
+
+- `update_project` sets only `name`, `description`, `code`, `color`, `billable`, `hourly_rate`, `billing_ref`, `status`, `estimated_hours`, `budget_amount` and `budget_threshold_percent`. If any other field is listed, or a value is not valid, the whole update is refused. An empty text clears the field, as in the project form.
+- `send_notification`, `send_email` and `webhook` need no permission of their own: every user can create a rule that sends the data of its events to the recipient named in the rule. `send_email` uses only the templates in `email/`.
+- A rule runs for the events of its owner. An invoice event that is not tied to a user runs the rules of admins and of the user who created the invoice, and a budget alert the rules of the project's creator while that user can open the project.
+- Rules of a deactivated or portal-only user do not run.
+
 ### For Developers
 
 #### Checking Permissions in Code

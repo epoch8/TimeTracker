@@ -463,7 +463,7 @@ def test_workflow(workflow_id):
         return jsonify({"error": "Access denied"}), 403
 
     data = request.get_json(silent=True) or {}
-    test_event = data.get("event", {"type": workflow.trigger_type, "data": {"user_id": current_user.id}})
+    test_event = data.get("event", {"type": workflow.trigger_type, "data": {"user_id": workflow.user_id}})
 
     try:
         result = WorkflowEngine.execute_rule(workflow, test_event)
