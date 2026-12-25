@@ -7,6 +7,7 @@ from decimal import Decimal
 from flask import (
     Blueprint,
     Response,
+    abort,
     current_app,
     flash,
     jsonify,
@@ -17,6 +18,7 @@ from flask import (
     url_for,
 )
 from flask_babel import gettext as _
+from flask_babel import ngettext
 from flask_login import current_user, login_required
 
 from app import db, log_event, track_event
@@ -51,6 +53,15 @@ from app.utils.safe_redirect import safe_redirect, safe_redirect_target
 from app.utils.timezone import convert_app_datetime_to_user
 
 _project_service = ProjectService()
+
+
+def _require_project_access(project_id):
+    """Abort 403 if the current user cannot access the given project."""
+    from app.utils.scope_filter import user_can_access_project
+
+    if not user_can_access_project(current_user, project_id):
+        abort(403)
+
 
 projects_bp = Blueprint("projects", __name__)
 
@@ -552,6 +563,17 @@ def create_project():
             user_agent=request.headers.get("User-Agent"),
         )
 
+        try:
+            from app.services.gamification_service import GamificationService, flash_awarded_badges
+
+            awarded = GamificationService().check_and_award_badges(
+                current_user.id, "project_created", {"project_id": project.id}
+            )
+            if not wants_json:
+                flash_awarded_badges(awarded)
+        except Exception:
+            current_app.logger.debug("Gamification project create hook failed", exc_info=True)
+
         if wants_json:
             return (
                 jsonify(
@@ -565,7 +587,7 @@ def create_project():
                 201,
             )
 
-        flash(f'Project "{name}" created successfully', "success")
+        flash(_('Project "%(name)s" created successfully', name=name), "success")
         return redirect(url_for("projects.view_project", project_id=project.id))
 
     from app.services.custom_field_service import CustomFieldService
@@ -689,6 +711,7 @@ def view_project(project_id):
 @login_required
 def project_dashboard(project_id):
     """Project dashboard with comprehensive analytics and visualizations"""
+    _require_project_access(project_id)
     project = Project.query.get_or_404(project_id)
 
     # Track page view
@@ -882,6 +905,7 @@ def project_time_entries_overview(project_id):
 
     from sqlalchemy.orm import joinedload
 
+    _require_project_access(project_id)
     project = Project.query.get_or_404(project_id)
 
     start_date = (request.args.get("start_date") or "").strip()
@@ -1109,7 +1133,7 @@ def edit_project(project_id):
             user_agent=request.headers.get("User-Agent"),
         )
 
-        flash(f'Project "{name}" updated successfully', "success")
+        flash(_('Project "%(name)s" updated successfully', name=name), "success")
         return redirect(url_for("projects.view_project", project_id=project.id))
 
     from app.services.custom_field_service import CustomFieldService
@@ -1129,6 +1153,7 @@ def edit_project(project_id):
 @login_required
 def archive_project(project_id):
     """Archive a project with optional reason"""
+    _require_project_access(project_id)
     project = Project.query.get_or_404(project_id)
 
     # Check permissions
@@ -1162,7 +1187,17 @@ def archive_project(project_id):
             user_agent=request.headers.get("User-Agent"),
         )
 
-        flash(f'Project "{project.name}" archived successfully', "success")
+        try:
+            from app.services.gamification_service import GamificationService, flash_awarded_badges
+
+            awarded = GamificationService().check_and_award_badges(
+                current_user.id, "project_archived", {"project_id": project.id}
+            )
+            flash_awarded_badges(awarded)
+        except Exception:
+            current_app.logger.debug("Gamification project archive hook failed", exc_info=True)
+
+        flash(_('Project "%(name)s" archived successfully', name=project.name), "success")
 
     return redirect(url_for("projects.list_projects", status="archived"))
 
@@ -1171,6 +1206,7 @@ def archive_project(project_id):
 @login_required
 def unarchive_project(project_id):
     """Unarchive a project"""
+    _require_project_access(project_id)
     project = Project.query.get_or_404(project_id)
 
     # Check permissions
@@ -1199,7 +1235,7 @@ def unarchive_project(project_id):
             user_agent=request.headers.get("User-Agent"),
         )
 
-        flash(f'Project "{project.name}" unarchived successfully', "success")
+        flash(_('Project "%(name)s" unarchived successfully', name=project.name), "success")
 
     return redirect(url_for("projects.list_projects"))
 
@@ -1229,7 +1265,7 @@ def deactivate_project(project_id):
         # Log project deactivation
         log_event("project.deactivated", user_id=current_user.id, project_id=project.id)
         track_event(current_user.id, "project.deactivated", {"project_id": project.id})
-        flash(f'Project "{project.name}" marked as inactive', "success")
+        flash(_('Project "%(name)s" marked as inactive', name=project.name), "success")
 
     return redirect(url_for("projects.list_projects"))
 
@@ -1259,7 +1295,7 @@ def activate_project(project_id):
         # Log project activation
         log_event("project.activated", user_id=current_user.id, project_id=project.id)
         track_event(current_user.id, "project.activated", {"project_id": project.id})
-        flash(f'Project "{project.name}" activated successfully', "success")
+        flash(_('Project "%(name)s" activated successfully', name=project.name), "success")
 
     return redirect(url_for("projects.list_projects"))
 
@@ -1305,7 +1341,7 @@ def delete_project(project_id):
         flash(_("Could not delete project due to a database error. Please check server logs."), "error")
         return redirect(url_for("projects.view_project", project_id=project_id_copy))
 
-    flash(f'Project "{project_name}" deleted successfully', "success")
+    flash(_('Project "%(name)s" deleted successfully', name=project_name), "success")
     return redirect(url_for("projects.list_projects"))
 
 
@@ -1372,11 +1408,20 @@ def bulk_delete_projects():
 
     # Show appropriate messages
     if deleted_count > 0:
-        flash(f'Successfully deleted {deleted_count} project{"s" if deleted_count != 1 else ""}', "success")
+        flash(
+            ngettext("Successfully deleted %(num)d project", "Successfully deleted %(num)d projects", deleted_count),
+            "success",
+        )
 
     if skipped_count > 0:
         flash(
-            f'Skipped {skipped_count} project{"s" if skipped_count != 1 else ""}: {", ".join(errors[:3])}{"..." if len(errors) > 3 else ""}',
+            ngettext(
+                "Skipped %(num)d project: %(details)s%(suffix)s",
+                "Skipped %(num)d projects: %(details)s%(suffix)s",
+                skipped_count,
+                details=", ".join(errors[:3]),
+                suffix="..." if len(errors) > 3 else "",
+            ),
             "warning",
         )
 
@@ -1485,16 +1530,26 @@ def bulk_status_change():
             return redirect(url_for("projects.list_projects"))
 
     # Show appropriate messages
-    status_labels = {"active": "active", "inactive": "inactive", "archived": "archived"}
+    status_labels = {"active": _("active"), "inactive": _("inactive"), "archived": _("archived")}
     if updated_count > 0:
         flash(
-            f'Successfully marked {updated_count} project{"s" if updated_count != 1 else ""} as {status_labels.get(new_status, new_status)}',
+            ngettext(
+                "Successfully marked %(num)d project as %(status)s",
+                "Successfully marked %(num)d projects as %(status)s",
+                updated_count,
+                status=status_labels.get(new_status, new_status),
+            ),
             "success",
         )
 
     if errors:
         flash(
-            f'Some projects could not be updated: {", ".join(errors[:3])}{"..." if len(errors) > 3 else ""}', "warning"
+            _(
+                "Some projects could not be updated: %(details)s%(suffix)s",
+                details=", ".join(errors[:3]),
+                suffix="..." if len(errors) > 3 else "",
+            ),
+            "warning",
         )
 
     if updated_count == 0:
@@ -1511,6 +1566,7 @@ def bulk_status_change():
 def favorite_project(project_id):
     """Add a project to user's favorites"""
     project = Project.query.get_or_404(project_id)
+    _require_project_access(project_id)
 
     try:
         # Check if already favorited
@@ -1556,6 +1612,7 @@ def favorite_project(project_id):
 def unfavorite_project(project_id):
     """Remove a project from user's favorites"""
     project = Project.query.get_or_404(project_id)
+    _require_project_access(project_id)
 
     try:
         # Check if not favorited
@@ -1631,6 +1688,7 @@ def _apply_cost_category(record, current_category_id=None):
 @login_required
 def list_costs(project_id):
     """List all costs for a project"""
+    _require_project_access(project_id)
     project = Project.query.get_or_404(project_id)
 
     # Get filters from query params
@@ -1690,6 +1748,7 @@ def list_costs(project_id):
 @login_required
 def add_cost(project_id):
     """Add a new cost to a project"""
+    _require_project_access(project_id)
     project = Project.query.get_or_404(project_id)
 
     if request.method == "POST":
@@ -1754,6 +1813,7 @@ def add_cost(project_id):
 @login_required
 def edit_cost(project_id, cost_id):
     """Edit a project cost"""
+    _require_project_access(project_id)
     project = Project.query.get_or_404(project_id)
     cost = ProjectCost.query.get_or_404(cost_id)
 
@@ -1842,6 +1902,7 @@ def edit_cost(project_id, cost_id):
 @login_required
 def delete_cost(project_id, cost_id):
     """Delete a project cost"""
+    _require_project_access(project_id)
     project = Project.query.get_or_404(project_id)
     cost = ProjectCost.query.get_or_404(cost_id)
 
@@ -1904,12 +1965,7 @@ def list_rates(project_id):
         .all()
     )
     can_edit = user_can_edit_project(current_user, project)
-    return render_template(
-        "projects/rates.html",
-        project=project,
-        overrides=overrides,
-        can_edit=can_edit,
-    )
+    return render_template("projects/rates.html", project=project, overrides=overrides, can_edit=can_edit)
 
 
 @projects_bp.route("/projects/<int:project_id>/rates/add", methods=["GET", "POST"])
@@ -2058,6 +2114,7 @@ def delete_rate(project_id, override_id):
 @login_required
 def api_project_costs(project_id):
     """API endpoint to get project costs"""
+    _require_project_access(project_id)
     project = Project.query.get_or_404(project_id)
 
     start_date_str = request.args.get("start_date")
@@ -2151,21 +2208,19 @@ def _parse_recurring_cost_form(project_id):
 @login_required
 def list_recurring_costs(project_id):
     """List recurring costs for a project."""
+    _require_project_access(project_id)
     project = Project.query.get_or_404(project_id)
     from app.services.recurring_project_cost_service import RecurringProjectCostService
 
     recurring_costs = RecurringProjectCostService().list_for_project(project_id)
-    return render_template(
-        "projects/recurring_costs.html",
-        project=project,
-        recurring_costs=recurring_costs,
-    )
+    return render_template("projects/recurring_costs.html", project=project, recurring_costs=recurring_costs)
 
 
 @projects_bp.route("/projects/<int:project_id>/costs/recurring/add", methods=["GET", "POST"])
 @login_required
 def add_recurring_cost(project_id):
     """Add a recurring project cost template."""
+    _require_project_access(project_id)
     project = Project.query.get_or_404(project_id)
 
     if request.method == "POST":
@@ -2201,6 +2256,7 @@ def add_recurring_cost(project_id):
 @login_required
 def edit_recurring_cost(project_id, rid):
     """Edit a recurring project cost template."""
+    _require_project_access(project_id)
     project = Project.query.get_or_404(project_id)
     recurring = RecurringProjectCost.query.get_or_404(rid)
 
@@ -2233,6 +2289,8 @@ def edit_recurring_cost(project_id, rid):
                 **_cost_form_context(recurring),
             )
 
+        if data["next_run_date"] != recurring.next_run_date:
+            recurring.start_date = data["next_run_date"]
         for field in (
             "description",
             "amount",
@@ -2268,6 +2326,7 @@ def edit_recurring_cost(project_id, rid):
 @login_required
 def delete_recurring_cost(project_id, rid):
     """Delete a recurring project cost template."""
+    _require_project_access(project_id)
     project = Project.query.get_or_404(project_id)
     recurring = RecurringProjectCost.query.get_or_404(rid)
 
@@ -2292,6 +2351,7 @@ def delete_recurring_cost(project_id, rid):
 @login_required
 def generate_recurring_cost_now(project_id, rid):
     """Manually generate a project cost from a recurring template."""
+    _require_project_access(project_id)
     project = Project.query.get_or_404(project_id)
     recurring = RecurringProjectCost.query.get_or_404(rid)
 
@@ -2302,13 +2362,10 @@ def generate_recurring_cost_now(project_id, rid):
         return jsonify({"error": "Permission denied"}), 403
 
     try:
-        original_next_run_date = recurring.next_run_date
-        recurring.next_run_date = datetime.utcnow().date()
-        cost = recurring.generate_cost()
+        cost = recurring.generate_cost(force=True)
         if cost:
             db.session.commit()
             return jsonify({"success": True, "cost_id": cost.id})
-        recurring.next_run_date = original_next_run_date
         return jsonify({"error": "Failed to generate cost"}), 400
     except Exception as e:
         current_app.logger.error(f"Error generating cost from recurring template: {e}")
@@ -2322,6 +2379,7 @@ def generate_recurring_cost_now(project_id, rid):
 @login_required
 def list_goods(project_id):
     """List all extra goods for a project"""
+    _require_project_access(project_id)
     project = Project.query.get_or_404(project_id)
 
     # Get goods
@@ -2348,6 +2406,7 @@ def list_goods(project_id):
 @login_required
 def add_good(project_id):
     """Add a new extra good to a project"""
+    _require_project_access(project_id)
     project = Project.query.get_or_404(project_id)
     from app.models import StockItem
 
@@ -2420,6 +2479,7 @@ def add_good(project_id):
 @login_required
 def edit_good(project_id, good_id):
     """Edit a project extra good"""
+    _require_project_access(project_id)
     project = Project.query.get_or_404(project_id)
     good = ExtraGood.query.get_or_404(good_id)
     from app.models import StockItem
@@ -2503,6 +2563,7 @@ def edit_good(project_id, good_id):
 @login_required
 def delete_good(project_id, good_id):
     """Delete a project extra good"""
+    _require_project_access(project_id)
     project = Project.query.get_or_404(project_id)
     good = ExtraGood.query.get_or_404(good_id)
 
@@ -2536,6 +2597,7 @@ def delete_good(project_id, good_id):
 @login_required
 def api_project_goods(project_id):
     """API endpoint to get project extra goods"""
+    _require_project_access(project_id)
     project = Project.query.get_or_404(project_id)
 
     goods = ExtraGood.get_project_goods(project_id)
@@ -2564,6 +2626,7 @@ def upload_project_attachment(project_id):
     from flask import current_app, send_file
     from werkzeug.utils import secure_filename
 
+    _require_project_access(project_id)
     project = Project.query.get_or_404(project_id)
 
     # File upload configuration

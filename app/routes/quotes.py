@@ -6,6 +6,7 @@ from flask_babel import gettext as _
 from flask_login import current_user, login_required
 
 from app import db, log_event, track_event
+from app.constants import InvoiceStatus
 from app.models import Client, Invoice, Project, Quote, QuoteAttachment, QuoteImage, QuoteItem, QuoteTemplate
 from app.utils.config_manager import ConfigManager
 from app.utils.db import safe_commit
@@ -513,6 +514,33 @@ def create_quote():
     )
 
 
+def _quote_invoice_comparison(quote, user):
+    query = Invoice.query.with_entities(
+        Invoice.id, Invoice.invoice_number, Invoice.currency_code, Invoice.total_amount
+    ).filter(
+        Invoice.quote_id == quote.id,
+        Invoice.client_id == quote.client_id,
+        Invoice.status.in_(
+            (
+                InvoiceStatus.ISSUED.value,
+                InvoiceStatus.SENT.value,
+                InvoiceStatus.OVERDUE.value,
+                InvoiceStatus.PAID.value,
+            )
+        ),
+    )
+    if not user.is_admin:
+        query = query.filter(Invoice.created_by == user.id)
+    invoices = query.order_by(Invoice.issue_date, Invoice.id).all()
+    totals = {}
+    for invoice in invoices:
+        totals[invoice.currency_code] = totals.get(invoice.currency_code, Decimal("0")) + invoice.total_amount
+    gap = None
+    if set(totals) == {quote.currency_code}:
+        gap = totals[quote.currency_code] - quote.total_amount
+    return {"invoices": invoices, "totals": sorted(totals.items()), "gap": gap}
+
+
 @quotes_bp.route("/quotes/<int:quote_id>")
 @login_required
 def view_quote(quote_id):
@@ -547,7 +575,8 @@ def view_quote(quote_id):
         comments = Comment.get_quote_comments(quote_id, include_replies=True, include_internal=True)
 
         step = "render"
-        return render_template("quotes/view.html", quote=quote, comments=comments)
+        comparison = _quote_invoice_comparison(quote, current_user) if quote.status == "accepted" else None
+        return render_template("quotes/view.html", quote=quote, comments=comments, invoice_comparison=comparison)
     except Exception as e:
         try:
             db.session.rollback()
@@ -892,6 +921,7 @@ def edit_quote(quote_id):
                 pass
 
         quote.calculate_totals()
+        quote.invalidate_approval()
 
         if not safe_commit("edit_quote", {"quote_id": quote_id}):
             flash(_("Could not update quote due to a database error. Please check server logs."), "error")
@@ -942,6 +972,8 @@ def send_quote(quote_id):
     import os
 
     from app.models import StockReservation
+
+    StockReservation.expire_overdue(commit=False)
 
     auto_reserve_on_send = os.getenv("INVENTORY_AUTO_RESERVE_ON_QUOTE_SENT", "false").lower() == "true"
     if auto_reserve_on_send:
@@ -1042,6 +1074,8 @@ def accept_quote(quote_id):
 
         from app.models import StockReservation
 
+        StockReservation.expire_overdue(commit=False)
+
         for item in quote.items:
             if item.is_stock_item and item.stock_item_id and item.warehouse_id:
                 # Check if reservation already exists
@@ -1124,6 +1158,12 @@ def reject_quote(quote_id):
     except ValueError as e:
         flash(_("Could not reject quote. Please try again."), "error")
         return redirect(url_for("quotes.view_quote", quote_id=quote_id))
+
+    from app.models import StockReservation
+    from app.utils.inventory_reservations import cancel_quote_stock_reservations
+
+    StockReservation.expire_overdue(commit=False)
+    cancel_quote_stock_reservations(quote.id)
 
     if not safe_commit("reject_quote", {"quote_id": quote_id}):
         flash(_("Could not reject quote due to a database error. Please check server logs."), "error")

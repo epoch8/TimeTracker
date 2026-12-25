@@ -91,10 +91,11 @@ class QuoteService:
             analytics_query.filter_by(status="accepted").with_entities(func.sum(Quote.total_amount)).scalar() or 0
         )
 
-        # Acceptance rate
-        sent_count = quotes_by_status.get("sent", 0)
+        # Acceptance rate: accepted share of decided quotes (accepted, rejected or expired).
+        # Drafts and quotes still awaiting an answer are not counted.
         accepted_count = quotes_by_status.get("accepted", 0)
-        acceptance_rate = (accepted_count / sent_count * 100) if sent_count > 0 else 0
+        decided_count = accepted_count + quotes_by_status.get("rejected", 0) + quotes_by_status.get("expired", 0)
+        acceptance_rate = (accepted_count / decided_count * 100) if decided_count > 0 else 0
 
         # Average quote value
         avg_value = (total_value / total_quotes) if total_quotes > 0 else 0
@@ -241,6 +242,16 @@ class QuoteService:
             quote.tax_rate = kwargs["tax_rate"]
         if "valid_until" in kwargs:
             quote.valid_until = kwargs["valid_until"]
+        if "discount_type" in kwargs:
+            quote.discount_type = kwargs["discount_type"]
+        if "discount_amount" in kwargs:
+            quote.discount_amount = kwargs["discount_amount"]
+        if "discount_reason" in kwargs:
+            quote.discount_reason = kwargs["discount_reason"]
+        if "payment_terms" in kwargs:
+            quote.payment_terms = kwargs["payment_terms"]
+
+        quote.invalidate_approval()
 
         if not safe_commit("update_quote", {"quote_id": quote_id, "user_id": user_id}):
             return {

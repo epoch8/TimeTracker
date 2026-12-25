@@ -3,6 +3,7 @@ Service for invoice business logic.
 """
 
 import logging
+import os
 import time
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -489,8 +490,13 @@ class InvoiceService:
             # Roll back the in-memory status so the session stays consistent for the caller.
             invoice.status = previous_status
             # The answer carries a code and a fixed text; the exception's own text goes to the log
+            from app.utils.error_handling import sanitize_log_value
+
             logging.getLogger(__name__).warning(
-                "Invoice %s: time entries refused the status change to %s", invoice.id, new_status, exc_info=True
+                "Invoice %s: time entries refused the status change to %s",
+                sanitize_log_value(invoice.id),
+                sanitize_log_value(new_status),
+                exc_info=True,
             )
             return {
                 **self._invoice_time_error_payload(exc),
@@ -520,6 +526,9 @@ class InvoiceService:
             new_status == "paid" and reduce_on_paid and previous_status != "paid"
         )
         if should_reduce_stock:
+            from app.utils.inventory_reservations import ensure_invoice_stock_reservations
+
+            warnings.extend(ensure_invoice_stock_reservations(invoice, reserved_by=actor_id))
             warnings.extend(self._reduce_stock_for_invoice(invoice, actor_id=actor_id))
 
         return {
@@ -901,6 +910,8 @@ class InvoiceService:
 
         from sqlalchemy.orm import joinedload
 
+        from app.utils.invoice_currency import single_currency_totals, sum_by_currency
+
         query = self.invoice_repo.query()
 
         # Eagerly load relations to prevent N+1
@@ -956,25 +967,23 @@ class InvoiceService:
         else:
             all_invoices = Invoice.query.filter_by(created_by=user_id).all() if user_id else []
 
-        total_invoices = len(all_invoices)
-        total_amount = sum(invoice.total_amount for invoice in all_invoices)
-        actual_paid_amount = sum(invoice.amount_paid or 0 for invoice in all_invoices)
-        fully_paid_amount = sum(
-            invoice.total_amount for invoice in all_invoices if invoice.payment_status == "fully_paid"
-        )
-        partially_paid_amount = sum(
-            invoice.amount_paid or 0 for invoice in all_invoices if invoice.payment_status == "partially_paid"
-        )
-        overdue_amount = sum(invoice.outstanding_amount for invoice in all_invoices if invoice.status == "overdue")
-
+        amounts = {
+            "total_amount": lambda inv: inv.total_amount,
+            "paid_amount": lambda inv: inv.amount_paid,
+            "fully_paid_amount": lambda inv: inv.total_amount if inv.payment_status == "fully_paid" else 0,
+            "partially_paid_amount": lambda inv: inv.amount_paid if inv.payment_status == "partially_paid" else 0,
+            "overdue_amount": lambda inv: inv.outstanding_amount if inv.status == "overdue" else 0,
+            "outstanding_amount": lambda inv: inv.total_amount - (inv.amount_paid or 0),
+        }
+        by_currency = sum_by_currency(all_invoices, amounts)
         summary = {
-            "total_invoices": total_invoices,
-            "total_amount": float(total_amount),
-            "paid_amount": float(actual_paid_amount),
-            "fully_paid_amount": float(fully_paid_amount),
-            "partially_paid_amount": float(partially_paid_amount),
-            "overdue_amount": float(overdue_amount),
-            "outstanding_amount": float(total_amount - actual_paid_amount),
+            "total_invoices": len(all_invoices),
+            "by_currency": by_currency,
+            # One number each only while all amounts are in one currency, else None
+            **{
+                name: None if amount is None else float(amount)
+                for name, amount in single_currency_totals(by_currency, amounts).items()
+            },
         }
 
         return {"invoices": invoices, "summary": summary, "pagination": pagination}
@@ -1551,7 +1560,13 @@ class InvoiceService:
                 warnings.extend(lines.warnings)
         except InvoiceTimeError as exc:
             db.session.rollback()
-            logging.getLogger(__name__).warning("Invoice unbilled for client %s failed", client_id, exc_info=True)
+            from app.utils.error_handling import sanitize_log_value
+
+            logging.getLogger(__name__).warning(
+                "Invoice unbilled for client %s failed",
+                sanitize_log_value(client_id),
+                exc_info=True,
+            )
             return self._invoice_time_error_payload(exc)
 
         invoice.calculate_totals()

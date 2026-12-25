@@ -22,7 +22,12 @@ from app.services.time_tracking_service import TimeTrackingService
 from app.utils.api_deprecation import deprecated_session_api
 from app.utils.db import safe_commit
 from app.utils.error_handling import DEFAULT_CLIENT_ERROR, client_error_payload, client_error_response
-from app.utils.scope_filter import apply_client_scope, apply_project_scope, user_can_access_project
+from app.utils.scope_filter import (
+    apply_client_scope,
+    apply_project_scope,
+    get_active_projects_for_user,
+    user_can_access_project,
+)
 from app.utils.timezone import convert_app_datetime_to_user, parse_local_datetime, utc_to_local
 
 api_bp = Blueprint("api", __name__)
@@ -636,6 +641,9 @@ def list_tasks_for_project():
     project = Project.query.filter_by(id=project_id, status="active").first()
     if not project:
         return jsonify({"error": "Invalid project"}), 400
+
+    if not user_can_access_project(current_user, project_id):
+        return jsonify({"error": "You do not have access to this project"}), 403
 
     query = Task.query.filter_by(project_id=project_id)
     if status:
@@ -1815,8 +1823,8 @@ def calendar_export():
 @login_required
 @deprecated_session_api("/api/v1/projects")
 def get_projects():
-    """Get active projects"""
-    projects = Project.query.filter_by(status="active").order_by(Project.name).all()
+    """Get active projects (scoped to current user's access)"""
+    projects = get_active_projects_for_user(current_user)
     return jsonify({"projects": [project.to_dict() for project in projects]})
 
 
@@ -1829,6 +1837,9 @@ def get_project_tasks(project_id):
     project = Project.query.filter_by(id=project_id, status="active").first()
     if not project:
         return jsonify({"error": "Project not found or inactive"}), 404
+
+    if not user_can_access_project(current_user, project_id):
+        return jsonify({"error": "You do not have access to this project"}), 403
 
     # Return ALL tasks for the project (including done/cancelled).
     # This is used by the manual time entry UI where users may need to log time
@@ -1903,6 +1914,15 @@ def create_task_inline():
             from flask import flash, redirect, url_for
 
             flash(_("Selected project does not exist or is inactive"), "error")
+            return redirect(url_for("tasks.list_tasks"))
+
+        # Scope check: deny if user cannot access the selected project
+        if not user_can_access_project(current_user, project_id):
+            if wants_json:
+                return jsonify({"error": "You do not have access to this project"}), 403
+            from flask import flash, redirect, url_for
+
+            flash(_("You do not have access to the selected project"), "error")
             return redirect(url_for("tasks.list_tasks"))
 
         # Create task with defaults using TaskService
@@ -2391,8 +2411,9 @@ def upload_editor_images_bulk():
 
 
 @api_bp.route("/uploads/editor/<path:filename>")
+@login_required
 def serve_editor_image(filename):
-    """Serve uploaded editor images from static/uploads/editor."""
+    """Serve uploaded editor images from static/uploads/editor (auth required)."""
     folder = get_editor_upload_folder()
     return send_from_directory(folder, filename)
 
@@ -2840,8 +2861,12 @@ def save_user_theme():
 # WebSocket event handlers
 @socketio.on("connect")
 def handle_connect():
-    """Handle WebSocket connection"""
-    print(f"Client connected: {request.sid}")
+    """Reject unauthenticated Socket.IO connections (session or client portal)."""
+    portal_id = session.get("client_portal_id")
+    if current_user.is_authenticated or portal_id:
+        return True
+    print(f"Rejecting unauthenticated Socket.IO connect: {request.sid}")
+    return False
 
 
 @socketio.on("disconnect")
@@ -2863,9 +2888,54 @@ def handle_join_user_room(data):
 def handle_leave_user_room(data):
     """Leave user-specific room"""
     user_id = data.get("user_id")
-    if user_id:
+    if user_id and current_user.is_authenticated and current_user.id == user_id:
         leave_room(f"user_{user_id}")
         print(f"User {user_id} left room")
+
+
+@socketio.on("join_project_room")
+def handle_join_project_room(data):
+    """Join a project room for kanban / project-scoped realtime events."""
+    if not current_user.is_authenticated:
+        return
+    project_id = data.get("project_id") if isinstance(data, dict) else None
+    if not project_id:
+        return
+    try:
+        project_id = int(project_id)
+    except (TypeError, ValueError):
+        return
+    if not user_can_access_project(current_user, project_id):
+        return
+    join_room(f"project_{project_id}")
+
+
+@socketio.on("leave_project_room")
+def handle_leave_project_room(data):
+    """Leave a project room."""
+    if not current_user.is_authenticated:
+        return
+    project_id = data.get("project_id") if isinstance(data, dict) else None
+    if not project_id:
+        return
+    try:
+        project_id = int(project_id)
+    except (TypeError, ValueError):
+        return
+    leave_room(f"project_{project_id}")
+
+
+@socketio.on("join_kanban_room")
+def handle_join_kanban_room(_data=None):
+    """Join the global kanban room (column updates without a project_id)."""
+    if current_user.is_authenticated:
+        join_room("kanban")
+
+
+@socketio.on("leave_kanban_room")
+def handle_leave_kanban_room(_data=None):
+    if current_user.is_authenticated:
+        leave_room("kanban")
 
 
 # Client portal real-time: join/leave client-specific room (auth via session)

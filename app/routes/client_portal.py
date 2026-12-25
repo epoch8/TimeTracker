@@ -47,6 +47,7 @@ from app.services.client_notification_service import ClientNotificationService
 from app.services.payment_gateway_service import PaymentGatewayService
 from app.utils.backup import is_database_restore_in_progress
 from app.utils.db import safe_commit
+from app.utils.invoice_currency import sum_by_currency
 from app.utils.safe_redirect import safe_redirect, safe_redirect_target
 
 client_portal_bp = Blueprint("client_portal", __name__)
@@ -541,12 +542,15 @@ def dashboard():
     # Calculate total hours
     total_hours = sum(entry.duration_hours for entry in portal_data["time_entries"])
 
-    # Calculate invoice totals
-    total_invoice_amount = sum(inv.total_amount for inv in portal_data["invoices"])
-    paid_invoice_amount = sum(inv.total_amount for inv in portal_data["invoices"] if inv.payment_status == "fully_paid")
-    unpaid_invoice_amount = sum(
-        inv.outstanding_amount for inv in portal_data["invoices"] if inv.payment_status != "fully_paid"
+    # Outstanding amount per currency: amounts in different currencies are never added together
+    unpaid_by_currency = sum_by_currency(
+        portal_data["invoices"],
+        {"unpaid": lambda inv: inv.outstanding_amount if inv.payment_status != "fully_paid" else 0},
     )
+    if len(unpaid_by_currency) == 1:
+        display_currency = next(iter(unpaid_by_currency))
+    else:
+        display_currency = _display_currency(portal_data["invoices"])
 
     # Get recent activity (last 30 days)
     thirty_days_ago = datetime.utcnow() - timedelta(days=30)
@@ -585,16 +589,14 @@ def dashboard():
         total_invoices=total_invoices,
         total_time_entries=total_time_entries,
         total_hours=round(total_hours, 2),
-        total_invoice_amount=total_invoice_amount,
-        paid_invoice_amount=paid_invoice_amount,
-        unpaid_invoice_amount=unpaid_invoice_amount,
+        unpaid_by_currency=unpaid_by_currency,
         recent_time_entries=recent_time_entries,
         project_hours=list(project_hours.values()),
         pending_approvals_count=pending_approvals_count,
         unread_notifications_count=unread_notifications_count,
         widget_ids=widget_ids,
         widget_order=widget_order,
-        display_currency=_display_currency(portal_data["invoices"]),
+        display_currency=display_currency,
     )
 
 
@@ -1228,6 +1230,10 @@ def reject_quote(quote_id):
     quote.rejected_at = datetime.utcnow()
     quote.rejection_reason = reason
 
+    from app.utils.inventory_reservations import cancel_quote_stock_reservations
+
+    cancel_quote_stock_reservations(quote.id)
+
     # Notify admin users
     from app.models import User as UserModel
     from app.utils.email import send_template_email
@@ -1555,10 +1561,15 @@ def documents():
             .all()
         )
 
-    # Add project reference to project attachments for template
+    # Prefetch projects once (avoid N+1 Project.query.get in the loop)
+    projects_by_id = {}
+    if project_attachments:
+        needed_ids = {att.project_id for att in project_attachments if att.project_id}
+        if needed_ids:
+            projects_by_id = {p.id: p for p in Project.query.filter(Project.id.in_(needed_ids)).all()}
     for att in project_attachments:
         if att.project_id:
-            att.project = Project.query.get(att.project_id)
+            att.project = projects_by_id.get(att.project_id)
         att.portal_attachment_type = "project"
 
     for att in attachments:
@@ -1693,9 +1704,13 @@ def _reports_csv_response(client, report_data, date_range_days):
     writer.writerow([_("Summary")])
     writer.writerow([_("Total Hours"), report_data["total_hours"]])
     inv = report_data["invoice_summary"]
-    writer.writerow([_("Total Invoiced"), inv["total"]])
-    writer.writerow([_("Paid"), inv["paid"]])
-    writer.writerow([_("Outstanding"), inv["unpaid"]])
+    for label, key in ((_("Total Invoiced"), "total"), (_("Paid"), "paid"), (_("Outstanding"), "unpaid")):
+        if len(inv["by_currency"]) > 1:
+            # One row per currency, with its code: the amounts are never added together
+            for code, row in inv["by_currency"].items():
+                writer.writerow([label, row[key], code])
+        else:
+            writer.writerow([label, inv[key]])
     writer.writerow([])
     writer.writerow([_("Hours by Project")])
     writer.writerow([_("Project"), _("Hours"), _("Billable Hours")])

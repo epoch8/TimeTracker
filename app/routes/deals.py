@@ -12,9 +12,42 @@ from app import db
 from app.models import Client, Contact, Deal, DealActivity, Lead, Project, Quote
 from app.models.audit_log import AuditLog
 from app.models.deal import local_now
+from app.services.deal_forecast_service import summarize_open_deals
 from app.utils.db import safe_commit
 from app.utils.module_helpers import module_enabled
 from app.utils.timezone import parse_local_datetime_from_string
+
+
+def _deal_owner_id(deal):
+    """Return the owner_id of a deal."""
+    return deal.owner_id
+
+
+def _require_deal_access(deal):
+    """Return None if the current user may access the deal, or a redirect."""
+    if current_user.is_admin:
+        return None
+    if deal.owner_id == current_user.id:
+        return None
+    flash(_("You do not have permission to access this deal."), "error")
+    return redirect(url_for("deals.list_deals"))
+
+
+def _resolve_owner_id(form_value):
+    """Return the owner_id to use for a deal create/edit.
+
+    Non-admins may not assign deals to other users.
+    """
+    if not form_value:
+        return current_user.id
+    try:
+        requested = int(form_value)
+    except (TypeError, ValueError):
+        return current_user.id
+    if not current_user.is_admin and requested != current_user.id:
+        return current_user.id
+    return requested
+
 
 deals_bp = Blueprint("deals", __name__)
 
@@ -32,6 +65,8 @@ def list_deals():
     owner_id = request.args.get("owner", "")
 
     query = Deal.query
+    if not current_user.is_admin:
+        query = query.filter_by(owner_id=current_user.id)
 
     if status == "all":
         # Show every status including won and lost
@@ -79,6 +114,8 @@ def pipeline_view():
 
     # Open deals plus recently closed (won/lost) so Closed Won/Lost columns are useful
     cutoff = local_now() - timedelta(days=30)
+    if not current_user.is_admin:
+        owner_id = str(current_user.id)
     cutoff_date = cutoff.date()
     query = Deal.query.filter(
         or_(
@@ -117,6 +154,9 @@ def pipeline_view():
 def update_deal_stage(deal_id):
     """Update deal stage (used by pipeline drag-and-drop)."""
     deal = Deal.query.get_or_404(deal_id)
+    denied = _require_deal_access(deal)
+    if denied:
+        return jsonify({"ok": False, "error": "Access denied"}), 403
     data = request.get_json(silent=True) or {}
     new_stage = (data.get("stage") or request.form.get("stage") or "").strip()
     if new_stage not in PIPELINE_STAGES:
@@ -166,24 +206,13 @@ def deals_forecast():
     if not current_user.is_admin:
         query = query.filter_by(owner_id=current_user.id)
     deals = query.all()
-    by_stage = {}
-    total_value = 0.0
-    total_weighted = 0.0
-    for stage_name in PIPELINE_STAGES:
-        if stage_name.startswith("closed_"):
-            continue
-        stage_deals = [d for d in deals if d.stage == stage_name]
-        value = sum(float(d.value or 0) for d in stage_deals)
-        weighted = sum(float(d.weighted_value) for d in stage_deals)
-        by_stage[stage_name] = {"deals": stage_deals, "count": len(stage_deals), "value": value, "weighted": weighted}
-        total_value += value
-        total_weighted += weighted
+    open_stages = [s for s in PIPELINE_STAGES if not s.startswith("closed_")]
+    forecast = summarize_open_deals(deals, open_stages)
     return render_template(
         "deals/forecast.html",
-        by_stage=by_stage,
-        pipeline_stages=[s for s in PIPELINE_STAGES if not s.startswith("closed_")],
-        total_value=total_value,
-        total_weighted=total_weighted,
+        by_stage=forecast["by_stage"],
+        by_currency=forecast["by_currency"],
+        pipeline_stages=open_stages,
         open_count=len(deals),
     )
 
@@ -233,7 +262,7 @@ def create_deal():
                     int(request.form.get("related_project_id")) if request.form.get("related_project_id") else None
                 ),
                 notes=request.form.get("notes", "").strip() or None,
-                owner_id=int(request.form.get("owner_id")) if request.form.get("owner_id") else current_user.id,
+                owner_id=_resolve_owner_id(request.form.get("owner_id")),
             )
 
             db.session.add(deal)
@@ -261,6 +290,9 @@ def create_deal():
 def view_deal(deal_id):
     """View a deal"""
     deal = Deal.query.get_or_404(deal_id)
+    denied = _require_deal_access(deal)
+    if denied:
+        return denied
     activities = (
         DealActivity.query.filter_by(deal_id=deal_id).order_by(DealActivity.activity_date.desc()).limit(50).all()
     )
@@ -288,6 +320,9 @@ def view_deal(deal_id):
 def edit_deal(deal_id):
     """Edit a deal"""
     deal = Deal.query.get_or_404(deal_id)
+    denied = _require_deal_access(deal)
+    if denied:
+        return denied
 
     if request.method == "POST":
         try:
@@ -326,7 +361,7 @@ def edit_deal(deal_id):
                 int(request.form.get("related_project_id")) if request.form.get("related_project_id") else None
             )
             deal.notes = request.form.get("notes", "").strip() or None
-            deal.owner_id = int(request.form.get("owner_id")) if request.form.get("owner_id") else current_user.id
+            deal.owner_id = _resolve_owner_id(request.form.get("owner_id"))
             deal.updated_at = datetime.utcnow()
 
             if safe_commit():
@@ -352,6 +387,9 @@ def edit_deal(deal_id):
 def close_won(deal_id):
     """Close deal as won"""
     deal = Deal.query.get_or_404(deal_id)
+    denied = _require_deal_access(deal)
+    if denied:
+        return denied
 
     try:
         close_date_str = request.form.get("close_date", "").strip()
@@ -379,6 +417,9 @@ def close_won(deal_id):
 def close_lost(deal_id):
     """Close deal as lost"""
     deal = Deal.query.get_or_404(deal_id)
+    denied = _require_deal_access(deal)
+    if denied:
+        return denied
 
     try:
         reason = request.form.get("loss_reason", "").strip() or None
@@ -408,6 +449,9 @@ def close_lost(deal_id):
 def create_activity(deal_id):
     """Create an activity for a deal"""
     deal = Deal.query.get_or_404(deal_id)
+    denied = _require_deal_access(deal)
+    if denied:
+        return denied
 
     if request.method == "POST":
         try:

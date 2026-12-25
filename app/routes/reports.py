@@ -28,6 +28,7 @@ from app.services.scheduled_report_service import ScheduledReportService
 from app.utils.excel_export import create_project_report_excel, create_time_entries_excel
 from app.utils.posthog_monitoring import track_error, track_export_performance, track_validation_error
 from app.utils.support_report_generation import record_report_generation_for_current_user
+from app.utils.timezone import utc_now_naive
 
 # Optional PowerPoint export - only import if available
 try:
@@ -118,9 +119,9 @@ def project_report():
     users = User.query.filter_by(is_active=True).order_by(User.username).all()
 
     if not start_date:
-        start_date = (datetime.utcnow() - timedelta(days=30)).strftime("%Y-%m-%d")
+        start_date = (utc_now_naive() - timedelta(days=30)).strftime("%Y-%m-%d")
     if not end_date:
-        end_date = datetime.utcnow().strftime("%Y-%m-%d")
+        end_date = utc_now_naive().strftime("%Y-%m-%d")
 
     try:
         start_dt = datetime.strptime(start_date, "%Y-%m-%d")
@@ -178,9 +179,9 @@ def user_report():
 
     # Parse dates
     if not start_date:
-        start_date = (datetime.utcnow() - timedelta(days=30)).strftime("%Y-%m-%d")
+        start_date = (utc_now_naive() - timedelta(days=30)).strftime("%Y-%m-%d")
     if not end_date:
-        end_date = datetime.utcnow().strftime("%Y-%m-%d")
+        end_date = utc_now_naive().strftime("%Y-%m-%d")
 
     try:
         start_dt = datetime.strptime(start_date, "%Y-%m-%d")
@@ -308,8 +309,8 @@ def export_form():
     single_client = clients[0] if only_one_client else None
 
     # Set default date range (last 30 days)
-    default_end_date = datetime.utcnow().strftime("%Y-%m-%d")
-    default_start_date = (datetime.utcnow() - timedelta(days=30)).strftime("%Y-%m-%d")
+    default_end_date = utc_now_naive().strftime("%Y-%m-%d")
+    default_start_date = (utc_now_naive() - timedelta(days=30)).strftime("%Y-%m-%d")
 
     # Format from query (csv or excel) for Quick Actions consistency
     export_format = request.args.get("format", "csv").lower()
@@ -370,9 +371,9 @@ def export_csv():
 
     # Parse dates
     if not start_date:
-        start_date = (datetime.utcnow() - timedelta(days=30)).strftime("%Y-%m-%d")
+        start_date = (utc_now_naive() - timedelta(days=30)).strftime("%Y-%m-%d")
     if not end_date:
-        end_date = datetime.utcnow().strftime("%Y-%m-%d")
+        end_date = utc_now_naive().strftime("%Y-%m-%d")
 
     try:
         start_dt = datetime.strptime(start_date, "%Y-%m-%d")
@@ -546,7 +547,7 @@ def export_csv():
 @module_enabled("reports")
 def export_summary_pdf():
     """Export summary report as a one-page PDF (today/week/month hours + top projects)."""
-    end_date = datetime.utcnow()
+    end_date = utc_now_naive()
     start_date = end_date - timedelta(days=30)
     today_hours = TimeEntry.get_total_hours_for_period(
         start_date=end_date.date(), user_id=current_user.id if not current_user.is_admin else None
@@ -592,7 +593,7 @@ def export_summary_pdf():
         flash(_("PDF export failed: %(error)s", error=str(e)), "error")
         return redirect(url_for("reports.summary_report"))
     record_report_generation_for_current_user()
-    filename = f"summary_report_{datetime.utcnow().strftime('%Y%m%d')}.pdf"
+    filename = f"summary_report_{utc_now_naive().strftime('%Y%m%d')}.pdf"
     return send_file(
         io.BytesIO(pdf_bytes),
         mimetype="application/pdf",
@@ -607,7 +608,7 @@ def export_summary_pdf():
 def summary_report():
     """Summary report with key metrics"""
     # Get date range
-    end_date = datetime.utcnow()
+    end_date = utc_now_naive()
     start_date = end_date - timedelta(days=30)
 
     # Get total hours for different periods
@@ -683,6 +684,24 @@ def summary_report():
     )
 
 
+def _task_report_scope(project_id, user_id):
+    """Apply can_view_all / project scope for task reports.
+
+    Returns (project_id, user_id, error_msg, allowed_project_ids).
+    """
+    from app.utils.scope_filter import get_allowed_project_ids, user_can_access_project
+
+    can_view_all = current_user.is_admin or current_user.has_permission("view_all_time_entries")
+    if user_id and not can_view_all and user_id != current_user.id:
+        return project_id, user_id, _("You do not have permission to view other users' time entries"), None
+    if not can_view_all:
+        user_id = current_user.id
+    if project_id and not user_can_access_project(current_user, project_id):
+        return project_id, user_id, _("You do not have permission to view this project"), None
+    allowed_project_ids = get_allowed_project_ids(current_user)
+    return project_id, user_id, None, allowed_project_ids
+
+
 @reports_bp.route("/reports/tasks")
 @login_required
 @module_enabled("reports")
@@ -705,9 +724,9 @@ def task_report():
 
     # Default date range: last 30 days
     if not start_date:
-        start_date = (datetime.utcnow() - timedelta(days=30)).strftime("%Y-%m-%d")
+        start_date = (utc_now_naive() - timedelta(days=30)).strftime("%Y-%m-%d")
     if not end_date:
-        end_date = datetime.utcnow().strftime("%Y-%m-%d")
+        end_date = utc_now_naive().strftime("%Y-%m-%d")
 
     try:
         start_dt = datetime.strptime(start_date, "%Y-%m-%d")
@@ -716,6 +735,12 @@ def task_report():
         flash(_("Invalid date format"), "error")
         return render_template("reports/task_report.html", projects=projects, users=users)
 
+    scoped = _task_report_scope(project_id, user_id)
+    if scoped[2]:
+        flash(scoped[2], "error")
+        return render_template("reports/task_report.html", projects=projects, users=users)
+    project_id, user_id, _scope_err, allowed_project_ids = scoped
+
     # Base tasks query: all tasks that have time entries within the date range
     tasks_query = Task.query.join(TimeEntry, TimeEntry.task_id == Task.id).filter(
         TimeEntry.end_time.isnot(None), TimeEntry.start_time >= start_dt, TimeEntry.start_time <= end_dt
@@ -723,6 +748,8 @@ def task_report():
 
     if project_id:
         tasks_query = tasks_query.filter(TimeEntry.project_id == project_id)
+    elif allowed_project_ids is not None:
+        tasks_query = tasks_query.filter(TimeEntry.project_id.in_(allowed_project_ids or []))
 
     # Optional: only tasks that have time entries by a specific user
     if user_id:
@@ -798,9 +825,9 @@ def _time_entries_report_query(request, require_dates=True, return_query=False):
     billed = request.args.get("billed", "all")  # 'all', 'yes', 'no'
 
     if not start_date:
-        start_date = (datetime.utcnow() - timedelta(days=30)).strftime("%Y-%m-%d")
+        start_date = (utc_now_naive() - timedelta(days=30)).strftime("%Y-%m-%d")
     if not end_date:
-        end_date = datetime.utcnow().strftime("%Y-%m-%d")
+        end_date = utc_now_naive().strftime("%Y-%m-%d")
 
     try:
         start_dt = datetime.strptime(start_date, "%Y-%m-%d")
@@ -808,8 +835,8 @@ def _time_entries_report_query(request, require_dates=True, return_query=False):
     except ValueError:
         if require_dates:
             return None, None, None, start_date, end_date
-        start_dt = datetime.utcnow() - timedelta(days=30)
-        end_dt = datetime.utcnow()
+        start_dt = utc_now_naive() - timedelta(days=30)
+        end_dt = utc_now_naive()
 
     can_view_all = current_user.is_admin or current_user.has_permission("view_all_time_entries")
     query = TimeEntry.query.filter(
@@ -1087,9 +1114,9 @@ def export_excel():
 
     # Parse dates
     if not start_date:
-        start_date = (datetime.utcnow() - timedelta(days=30)).strftime("%Y-%m-%d")
+        start_date = (utc_now_naive() - timedelta(days=30)).strftime("%Y-%m-%d")
     if not end_date:
-        end_date = datetime.utcnow().strftime("%Y-%m-%d")
+        end_date = utc_now_naive().strftime("%Y-%m-%d")
 
     try:
         start_dt = datetime.strptime(start_date, "%Y-%m-%d")
@@ -1176,9 +1203,9 @@ def export_project_excel():
 
     # Parse dates
     if not start_date:
-        start_date = (datetime.utcnow() - timedelta(days=30)).strftime("%Y-%m-%d")
+        start_date = (utc_now_naive() - timedelta(days=30)).strftime("%Y-%m-%d")
     if not end_date:
-        end_date = datetime.utcnow().strftime("%Y-%m-%d")
+        end_date = utc_now_naive().strftime("%Y-%m-%d")
 
     try:
         start_dt = datetime.strptime(start_date, "%Y-%m-%d")
@@ -1273,9 +1300,9 @@ def export_user_excel():
 
     # Parse dates
     if not start_date:
-        start_date = (datetime.utcnow() - timedelta(days=30)).strftime("%Y-%m-%d")
+        start_date = (utc_now_naive() - timedelta(days=30)).strftime("%Y-%m-%d")
     if not end_date:
-        end_date = datetime.utcnow().strftime("%Y-%m-%d")
+        end_date = utc_now_naive().strftime("%Y-%m-%d")
 
     try:
         start_dt = datetime.strptime(start_date, "%Y-%m-%d")
@@ -1448,9 +1475,9 @@ def export_user_entries_excel():
 
     # Parse dates
     if not start_date:
-        start_date = (datetime.utcnow() - timedelta(days=30)).strftime("%Y-%m-%d")
+        start_date = (utc_now_naive() - timedelta(days=30)).strftime("%Y-%m-%d")
     if not end_date:
-        end_date = datetime.utcnow().strftime("%Y-%m-%d")
+        end_date = utc_now_naive().strftime("%Y-%m-%d")
 
     try:
         start_dt = datetime.strptime(start_date, "%Y-%m-%d")
@@ -1527,9 +1554,9 @@ def export_task_excel():
 
     # Parse dates
     if not start_date:
-        start_date = (datetime.utcnow() - timedelta(days=30)).strftime("%Y-%m-%d")
+        start_date = (utc_now_naive() - timedelta(days=30)).strftime("%Y-%m-%d")
     if not end_date:
-        end_date = datetime.utcnow().strftime("%Y-%m-%d")
+        end_date = utc_now_naive().strftime("%Y-%m-%d")
 
     try:
         start_dt = datetime.strptime(start_date, "%Y-%m-%d")
@@ -1538,6 +1565,12 @@ def export_task_excel():
         flash(_("Invalid date format"), "error")
         return redirect(url_for("reports.task_report"))
 
+    scoped = _task_report_scope(project_id, user_id)
+    if scoped[2]:
+        flash(scoped[2], "error")
+        return redirect(url_for("reports.task_report"))
+    project_id, user_id, _scope_err, allowed_project_ids = scoped
+
     # Get tasks: all tasks that have time entries within the date range (eager load to avoid N+1)
     tasks_query = Task.query.join(TimeEntry, TimeEntry.task_id == Task.id).filter(
         TimeEntry.end_time.isnot(None), TimeEntry.start_time >= start_dt, TimeEntry.start_time <= end_dt
@@ -1545,6 +1578,8 @@ def export_task_excel():
 
     if project_id:
         tasks_query = tasks_query.filter(TimeEntry.project_id == project_id)
+    elif allowed_project_ids is not None:
+        tasks_query = tasks_query.filter(TimeEntry.project_id.in_(allowed_project_ids or []))
 
     if user_id:
         tasks_query = tasks_query.filter(TimeEntry.user_id == user_id)
@@ -1678,9 +1713,9 @@ def unpaid_hours_report():
 
     # Parse dates
     if not start_date:
-        start_date = (datetime.utcnow() - timedelta(days=30)).strftime("%Y-%m-%d")
+        start_date = (utc_now_naive() - timedelta(days=30)).strftime("%Y-%m-%d")
     if not end_date:
-        end_date = datetime.utcnow().strftime("%Y-%m-%d")
+        end_date = utc_now_naive().strftime("%Y-%m-%d")
 
     try:
         start_dt = datetime.strptime(start_date, "%Y-%m-%d")
@@ -1774,9 +1809,9 @@ def export_unpaid_hours_excel():
 
     # Parse dates
     if not start_date:
-        start_date = (datetime.utcnow() - timedelta(days=30)).strftime("%Y-%m-%d")
+        start_date = (utc_now_naive() - timedelta(days=30)).strftime("%Y-%m-%d")
     if not end_date:
-        end_date = datetime.utcnow().strftime("%Y-%m-%d")
+        end_date = utc_now_naive().strftime("%Y-%m-%d")
 
     try:
         start_dt = datetime.strptime(start_date, "%Y-%m-%d")
@@ -2134,6 +2169,46 @@ def utilization_report():
         billable_hours=billable_hours,
         non_billable_hours=non_billable,
         can_view_all=can_view_all,
+    )
+
+
+@reports_bp.route("/reports/receivables-aging")
+@login_required
+@module_enabled("reports")
+@module_enabled("invoices")
+def receivables_aging_report():
+    """Open invoice balances by client, currency and days past due."""
+    from app.services.receivables_aging_service import BUCKETS, get_receivables_aging
+    from app.utils.timezone import get_app_timezone, local_now
+
+    # Calendar day in the app timezone, as for the dashboard banner and the daily overdue check.
+    as_of = local_now().date()
+    data = get_receivables_aging(user_id=current_user.id, is_admin=current_user.is_admin, as_of=as_of)
+
+    if request.args.get("export") == "csv":
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(
+            ["Client", "Currency", "Invoices", "Not Due", "1-30", "31-60", "61-90", "Over 90", "Total", "As Of"]
+        )
+        for row in data["rows"]:
+            amounts = [f"{row[key]:.2f}" for key in (*BUCKETS, "total")]
+            writer.writerow([row["client_name"], row["currency"], row["invoice_count"], *amounts, as_of.isoformat()])
+        return current_app.response_class(
+            output.getvalue(),
+            mimetype="text/csv",
+            headers={"Content-Disposition": f"attachment; filename=receivables-aging-{as_of.isoformat()}.csv"},
+        )
+
+    record_report_generation_for_current_user()
+    log_event("report.viewed", user_id=current_user.id, report_type="receivables_aging")
+    return render_template(
+        "reports/receivables_aging.html",
+        rows=data["rows"],
+        totals=data["totals"],
+        buckets=BUCKETS,
+        as_of=as_of,
+        timezone_name=get_app_timezone(),
     )
 
 

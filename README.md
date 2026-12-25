@@ -34,7 +34,7 @@ docker compose -f docker-compose.nas.yml up -d
 # open http://localhost:8080 — first login creates the admin
 ```
 
-**Latest release: v5.23.0** — see [CHANGELOG.md](CHANGELOG.md).
+**Latest release: v5.25.0** — see [CHANGELOG.md](CHANGELOG.md).
 
 ### First 5 minutes
 
@@ -155,8 +155,9 @@ Timers, projects, clients, CRM pipeline, PDF + Peppol invoicing, expenses, repor
 | **Cloud (DigitalOcean)** | Managed hosting | [![Deploy to DigitalOcean](https://www.deploytodo.com/do-btn-blue.svg)](https://cloud.digitalocean.com/apps/new?repo=https://github.com/DRYTRIX/TimeTracker/tree/develop) |
 | **Railyard** | Managed hosting | [![Deploy to Railyard](https://app.railyard.run/deploy/badge)](https://app.railyard.run/deploy?repo=https://github.com/DRYTRIX/TimeTracker) |
 | **Cloud (RepoCloud)** | Managed hosting | <a href="https://repocloud.io/details/TimeTracker/"><img src="https://d16t0pc4846x52.cloudfront.net/deploylobe.svg" alt="Deploy on RepoCloud" height="32"></a> |
+| **Simafri** | Managed VPS | [![Self-host on Simafri](https://www.simafri.com/assets/img/self-host-on-simafri.svg)](https://www.simafri.com/en/guides/self-host-timetracker/) |
 
-**Full list of install paths:** [Distribution Guide](docs/admin/deployment/DISTRIBUTION.md) (Portainer templates, Unraid, Railway, Fly.io, Coolify, DigitalOcean, [Docker Hub](https://hub.docker.com/r/drytrix/timetracker))
+**Full list of install paths:** [Distribution Guide](docs/admin/deployment/DISTRIBUTION.md) (Portainer templates, Unraid, Railway, Dockhold, Fly.io, Coolify, DigitalOcean, [Docker Hub](https://hub.docker.com/r/drytrix/timetracker))
 
 > **Docker Hub namespace:** images are published at [`drytrix/timetracker`](https://hub.docker.com/r/drytrix/timetracker) (formerly `driesp/timetracker`).
 
@@ -441,6 +442,10 @@ TimeTracker includes an optional **server-side AI helper** for the web app and A
 - **Enable (any setup)**: set `AI_ENABLED=true` (environment or **Admin → System Settings → AI Helper**).
 - **Ollama**: set `AI_PROVIDER=ollama`, `AI_MODEL=...`, and `AI_BASE_URL` to `http://ollama:11434` when Ollama runs in Docker on the same Compose network, or `http://127.0.0.1:11434` when Ollama runs on the host.
 - **OrcaRouter** (hosted multi-model gateway): set `AI_PROVIDER=orcarouter`, `AI_BASE_URL=https://api.orcarouter.ai`, and `AI_API_KEY=...`. [Sign up for an API key](https://www.orcarouter.ai/ref/ref_984e584cb4cd86485a8c).
+- **Cheaper Inference**: select it under **Admin → System Settings → AI Helper** and enter a [Cheaper Inference API key](https://platform.cheaperinference.com/dashboard/keys) before saving. For environment setup, set `AI_PROVIDER=cheaperinference`, `AI_BASE_URL=https://api.cheaperinference.com`, `AI_MODEL=gpt-4.1-mini` and `AI_API_KEY`.
+- **Infer** (hosted OpenAI-compatible API for GPT, Claude, Gemini and Grok models): select it under **Admin → System Settings → AI Helper** and enter an [Infer API key](https://infer.flow7.org/app#/keys) before saving. For environment setup, set `AI_PROVIDER=infer`, `AI_BASE_URL=https://infer.flow7.org`, `AI_MODEL=infer/claude-opus-5-5:low-cost` and `AI_API_KEY`. Model IDs have the form `infer/<model>:<route>`, where the route is `low-cost`, `balanced`, `stable` or `official`; models, routes and prices are listed at https://infer.flow7.org/models.
+- **MartLLM** (hosted OpenAI-compatible API for chat models from many makers): select it under **Admin → System Settings → AI Helper** and enter a [MartLLM API key](https://martllm.com/signup?ref=agent:timetracker&next=/dashboard/keys) before saving. For environment setup, set `AI_PROVIDER=martllm`, `AI_BASE_URL=https://api.martllm.com`, `AI_MODEL=deepseek/deepseek-v4.1-flash` and `AI_API_KEY`. Model IDs have the form `<maker>/<model>`; the full list is at https://api.martllm.com/v1/models (no key needed).
+- **Atlas Cloud** (hosted multi-model gateway): set `AI_PROVIDER=atlascloud`, `AI_BASE_URL=https://api.atlascloud.ai`, `AI_MODEL=deepseek-ai/deepseek-v4.1-flash`, and `AI_API_KEY=...`. [Get an API key](https://console.atlascloud.ai/api-keys?utm_source=github&utm_medium=link&utm_campaign=TimeTracker).
 - **Hosted OpenAI-compatible**: set `AI_PROVIDER=openai_compatible` and `AI_API_KEY=...`
 
 The AI helper is exposed as:
@@ -559,8 +564,8 @@ SESSION_COOKIE_SECURE=true
 
 TimeTracker includes **optional** analytics and monitoring features to help improve the application and understand how it's being used. All analytics features are:
 
-- ✅ **Disabled by default** — You must explicitly opt-in
 - ✅ **Privacy-first** — No personally identifiable information (PII) is collected
+- ✅ **Disable anytime** — Install census is on by default for new installs; uncheck in setup or Admin → Usage statistics to opt out
 - ✅ **Self-hostable** — Run your own analytics infrastructure
 - ✅ **Transparent** — All data collection is documented
 
@@ -582,13 +587,13 @@ TimeTracker includes **optional** analytics and monitoring features to help impr
 - **Opt-in:** Set `SENTRY_DSN` environment variable
 
 #### 4. **Install census** (Optional, anonymous)
-- Opt-in daily phone-home to the project’s first-party census (`POST /v1/ping`, `schema_version` 3)
+- Daily phone-home to the project’s first-party census (`POST /v1/ping`, `schema_version` 3) when sharing is enabled
 - Fixed allowlisted schema: install UUID, app (`timetracker`), version, install method, locale; product fields under `dims` (seat bucket, auth/db/runtime enums, feature allowlist). Undeclared keys are dropped.
 - Optional events: `upgraded` / `goodbye` in addition to `first_seen` / `heartbeat`
 - **No Grafana / vendor OTLP phone-home**
 - **No PII:** no emails, hostnames, project/time content
-- **Opt-in:** setup wizard or Admin → Usage statistics / `ENABLE_TELEMETRY=true`
-- Hosted by the project when you opt in · architecture: [`docs/telemetry-architecture.md`](docs/telemetry-architecture.md)
+- **Opt-out for new installs:** setup wizard checkbox is checked by default; disable via Admin → Usage statistics (leave `ENABLE_TELEMETRY` unset). Optional ops override: `ENABLE_TELEMETRY=true|false`
+- Hosted by the project when sharing is on · architecture: [`docs/telemetry-architecture.md`](docs/telemetry-architecture.md)
 
 **Rollouts and kill switches** use **environment variables** and [`app/config.py`](app/config.py) (for example `DEMO_MODE`, `ALLOW_SELF_REGISTER`, `ENABLE_TELEMETRY`, `SINGLE_ACTIVE_TIMER`). **Per-user UI visibility** preferences are stored on the user record. With **`DEMO_MODE`**, the auto-created login is a standard **user** (no admin or settings access); see [`docs/deploy/RENDER.md`](docs/deploy/RENDER.md).
 
@@ -599,8 +604,9 @@ TimeTracker includes **optional** analytics and monitoring features to help impr
 SENTRY_DSN=https://your-sentry-dsn@sentry.io/project-id
 SENTRY_TRACES_RATE=0.1  # 10% sampling for performance traces
 
-# Share anonymous install census (optional; also toggle in Admin)
-ENABLE_TELEMETRY=true
+# Prefer Admin → Usage statistics. Optional ops override / kill-switch:
+# ENABLE_TELEMETRY=true   # force on
+# ENABLE_TELEMETRY=false  # force off (suppresses UI preference)
 
 # Optional: export traces/metrics to YOUR OpenTelemetry collector
 OTEL_EXPORTER_OTLP_ENDPOINT=https://your-collector.example/otlp
@@ -623,7 +629,7 @@ This starts:
 
 ### Privacy & Data Protection
 
-> **Telemetry**: TimeTracker can optionally send an anonymous install census ping (version/platform). Sharing is **opt-in** and off by default. No personal data is collected. Disable via Admin or leave `ENABLE_TELEMETRY` unset/`false`.
+> **Telemetry**: TimeTracker can send an anonymous install census ping (version/platform). Sharing is **on by default for new installs** (opt-out); disable anytime via Admin → Usage statistics. No personal data is collected. Leave `ENABLE_TELEMETRY` unset unless you need an ops override.
 
 **What we DON'T collect:**
 - ❌ Email addresses or usernames

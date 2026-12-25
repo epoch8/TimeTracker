@@ -45,6 +45,7 @@ from app.utils.installation import get_installation_config
 from app.utils.invoice_numbering import sanitize_invoice_pattern, sanitize_invoice_prefix, validate_invoice_pattern
 from app.utils.outbound_url import UnsafeOutboundURL, validate_outbound_url
 from app.utils.permissions import admin_or_permission_required
+from app.utils.safe_redirect import safe_redirect
 from app.utils.safe_template_render import render_sandboxed_string
 from app.utils.telemetry import get_telemetry_fingerprint, is_telemetry_enabled
 from app.utils.timezone import get_available_timezones
@@ -1170,6 +1171,14 @@ def create_user():
             all_roles = filter_assignable_roles(current_user, Role.query.order_by(Role.name).all())
             return render_template("admin/user_form.html", user=None, all_roles=all_roles)
 
+        from app.utils.deleted_usernames import is_configured_admin_username
+
+        # Reserved ADMIN_USERNAMES may only be used when creating a true admin account
+        if is_configured_admin_username(username) and role_name not in ("admin", "super_admin"):
+            flash(_("That username is reserved for administrator accounts."), "error")
+            all_roles = filter_assignable_roles(current_user, Role.query.order_by(Role.name).all())
+            return render_template("admin/user_form.html", user=None, all_roles=all_roles)
+
         allowed, role_err = user_can_assign_role(current_user, role_name)
         if not allowed:
             flash(_(role_err), "error")
@@ -1252,6 +1261,19 @@ def edit_user(user_id):
 
         if not username:
             flash(_("Username is required"), "error")
+            return render_template(
+                "admin/user_form.html",
+                user=user,
+                clients=clients,
+                all_roles=all_roles,
+                assigned_client_ids=assigned_client_ids,
+            )
+
+        from app.utils.deleted_usernames import claims_admin_username
+
+        # Prevent privilege escalation by renaming into ADMIN_USERNAMES
+        if claims_admin_username(username, current_username=user.username):
+            flash(_("That username is reserved for administrator accounts."), "error")
             return render_template(
                 "admin/user_form.html",
                 user=user,
@@ -1544,15 +1566,26 @@ def toggle_telemetry():
         except Exception as e:
             safe_log(current_app.logger, "debug", "Census goodbye failed: %s", e)
 
-    installation_config.set_telemetry_preference(new_state)
+    installation_config.set_census_consent(new_state)
+
+    # Keep Settings.allow_analytics in sync when the column exists
+    try:
+        settings_obj = Settings.get_settings()
+        if hasattr(settings_obj, "allow_analytics"):
+            settings_obj.allow_analytics = new_state
+            if settings_obj not in db.session:
+                db.session.add(settings_obj)
+            safe_commit("admin_telemetry_toggle")
+    except Exception as e:
+        safe_log(current_app.logger, "debug", "Could not sync allow_analytics on toggle: %s", e)
 
     if new_state:
         try:
-            from app.utils.telemetry import check_and_send_telemetry
+            from app.utils.telemetry import send_census_on_opt_in
 
-            check_and_send_telemetry()
+            send_census_on_opt_in()
         except Exception as e:
-            safe_log(current_app.logger, "debug", "Telemetry check_and_send failed: %s", e)
+            safe_log(current_app.logger, "debug", "Census enable send failed: %s", e)
 
     app_module.log_event("admin.telemetry_toggled", user_id=current_user.id, new_state=new_state)
     app_module.track_event(current_user.id, "admin.telemetry_toggled", {"enabled": new_state})
@@ -1563,6 +1596,64 @@ def toggle_telemetry():
         flash(_("Anonymous usage statistics disabled. Nothing further will be sent from this install."), "info")
 
     return redirect(url_for("admin.telemetry_dashboard"))
+
+
+@admin_bp.route("/admin/telemetry/consent", methods=["POST"])
+@login_required
+@admin_or_permission_required("manage_telemetry")
+def census_consent():
+    """
+    One-time re-consent when census_consent_version is behind the current policy
+    (e.g. after the switch to opt-out default).
+
+    Expects form field ``decision`` = ``yes`` or ``no``.
+    """
+    installation_config = get_installation_config()
+    decision = (request.form.get("decision") or "").strip().lower()
+    if decision not in ("yes", "no"):
+        flash(_("Invalid consent decision."), "error")
+        return safe_redirect(
+            request.referrer,
+            allow_absolute_same_host=True,
+            fallback=url_for("main.dashboard"),
+        )
+
+    enabled = decision == "yes"
+    installation_config.set_census_consent(enabled)
+
+    # Keep Settings.allow_analytics in sync when the column exists
+    try:
+        settings_obj = Settings.get_settings()
+        if hasattr(settings_obj, "allow_analytics"):
+            settings_obj.allow_analytics = enabled
+            if settings_obj not in db.session:
+                db.session.add(settings_obj)
+            safe_commit("admin_census_consent")
+    except Exception as e:
+        safe_log(current_app.logger, "debug", "Could not sync allow_analytics on consent: %s", e)
+
+    app_module.log_event("admin.census_consent", user_id=current_user.id, enabled=enabled)
+    app_module.track_event(current_user.id, "admin.census_consent", {"enabled": enabled})
+
+    if enabled:
+        try:
+            from app.utils.telemetry import send_census_on_opt_in
+
+            send_census_on_opt_in()
+        except Exception as e:
+            safe_log(current_app.logger, "debug", "Census enable send failed: %s", e)
+        flash(_("Anonymous usage statistics enabled. Thank you for helping improve TimeTracker!"), "success")
+    else:
+        flash(
+            _("Anonymous usage statistics remain off. You can enable them later under Admin → Usage statistics."),
+            "info",
+        )
+
+    return safe_redirect(
+        request.referrer,
+        allow_absolute_same_host=True,
+        fallback=url_for("main.dashboard"),
+    )
 
 
 @admin_bp.route("/admin/clear-cache")
@@ -1727,6 +1818,10 @@ def settings():
     import os  # Ensure os is available in function scope
 
     settings_obj = Settings.get_settings()
+    # Reload persisted settings so the provider-switch key guard uses the stored
+    # provider and API key.
+    if getattr(settings_obj, "id", None) is not None:
+        db.session.refresh(settings_obj)
     installation_config = get_installation_config()
     timezones = get_available_timezones()
     peppol_env_enabled = (os.getenv("PEPPOL_ENABLED", "false") or "").strip().lower() in {"1", "true", "yes", "y", "on"}
@@ -1748,6 +1843,34 @@ def settings():
     }
 
     if request.method == "POST":
+        from app.services.llm_service import NAMED_PROVIDERS, PROVIDER_PRESETS, ROUTING_STRATEGIES
+
+        ai_provider = (request.form.get("ai_provider") or "ollama").strip().lower()
+        if ai_provider == "custom":
+            ai_provider = "openai_compatible"
+        if ai_provider not in NAMED_PROVIDERS:
+            ai_provider = "ollama"
+
+        # Reject an implicit key transfer before changing any settings. Clearing
+        # the database secret alone would still fall back to AI_API_KEY.
+        previous_provider = ai_config["provider"]
+        ai_clear_key = request.form.get("ai_clear_api_key") == "on"
+        ai_api_key = (request.form.get("ai_api_key") or "").strip()
+        if (
+            ai_provider != previous_provider
+            and {"cheaperinference", "infer", "martllm"} & {previous_provider, ai_provider}
+            and ai_config["api_key_set"]
+        ):
+            if ai_clear_key and (current_app.config.get("AI_API_KEY") or "").strip():
+                flash(
+                    _("Unset AI_API_KEY on the server or enter a new key without selecting Clear stored API key."),
+                    "error",
+                )
+                return redirect(url_for("admin.settings"))
+            if not ai_clear_key and not ai_api_key:
+                flash(_("Enter a new API key or clear the stored key before switching providers."), "error")
+                return redirect(url_for("admin.settings"))
+
         # Validate timezone
         timezone = request.form.get("timezone") or settings_obj.timezone
         try:
@@ -2082,13 +2205,6 @@ def settings():
             else:
                 settings_obj.ai_enabled = None
 
-            ai_provider = (request.form.get("ai_provider") or "ollama").strip().lower()
-            if ai_provider == "custom":
-                ai_provider = "openai_compatible"
-            from app.services.llm_service import NAMED_PROVIDERS, PROVIDER_PRESETS, ROUTING_STRATEGIES
-
-            if ai_provider not in NAMED_PROVIDERS:
-                ai_provider = "ollama"
             settings_obj.ai_provider = ai_provider
             settings_obj.ai_base_url = (request.form.get("ai_base_url") or "").strip()
             # If base URL left blank for a named preset, store the preset default so runtime is explicit.
@@ -2097,12 +2213,10 @@ def settings():
             settings_obj.ai_model = (request.form.get("ai_model") or "").strip()
             routing = (request.form.get("ai_routing_strategy") or "").strip().lower()
             settings_obj.ai_routing_strategy = routing if routing in ROUTING_STRATEGIES else ""
-            if request.form.get("ai_clear_api_key") == "on":
+            if ai_clear_key:
                 settings_obj.set_secret("ai_api_key", "")
-            else:
-                ai_api_key = (request.form.get("ai_api_key") or "").strip()
-                if ai_api_key:
-                    settings_obj.set_secret("ai_api_key", ai_api_key)
+            elif ai_api_key:
+                settings_obj.set_secret("ai_api_key", ai_api_key)
             try:
                 settings_obj.ai_timeout_seconds = max(1, min(300, int(request.form.get("ai_timeout_seconds") or 30)))
             except (TypeError, ValueError):
@@ -2131,7 +2245,7 @@ def settings():
                 safe_log(current_app.logger, "debug", "Census goodbye failed: %s", e)
 
         # Also update the installation config (used by the census client)
-        installation_config.set_telemetry_preference(allow_analytics)
+        installation_config.set_census_consent(allow_analytics)
 
         # Log analytics preference change if it changed
         if old_analytics_state != allow_analytics:
@@ -2139,11 +2253,11 @@ def settings():
             app_module.track_event(current_user.id, "admin.analytics_toggled", {"enabled": allow_analytics})
             if allow_analytics:
                 try:
-                    from app.utils.telemetry import check_and_send_telemetry
+                    from app.utils.telemetry import send_census_on_opt_in
 
-                    check_and_send_telemetry()
+                    send_census_on_opt_in()
                 except Exception as e:
-                    safe_log(current_app.logger, "debug", "Census check_and_send failed: %s", e)
+                    safe_log(current_app.logger, "debug", "Census enable send failed: %s", e)
 
         # Ensure settings object is in the session (important for new instances)
         if settings_obj not in db.session:
@@ -4816,7 +4930,7 @@ def remove_logo():
 def upload_template_image():
     """Upload an image for use in PDF templates"""
     import os
-    from datetime import datetime
+    import uuid as _uuid
 
     from flask import url_for
     from werkzeug.utils import secure_filename
@@ -4847,10 +4961,12 @@ def upload_template_image():
     if file_size > MAX_FILE_SIZE:
         return jsonify({"error": f"File size exceeds maximum allowed size ({MAX_FILE_SIZE / (1024*1024):.0f} MB)"}), 400
 
-    # Save file (basename-only; directory jail)
+    # Opaque UUID filenames (basename-only; directory jail) — avoid guessable timestamp+name
     original_filename = secure_filename(file.filename)
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    filename = f"template_{timestamp}_{original_filename}"
+    ext = original_filename.rsplit(".", 1)[-1].lower() if "." in original_filename else "bin"
+    if ext not in ALLOWED_EXTENSIONS:
+        return jsonify({"error": "Invalid filename"}), 400
+    filename = f"template_{_uuid.uuid4().hex}.{ext}"
     if not filename or ".." in filename or "/" in filename or "\\" in filename:
         return jsonify({"error": "Invalid filename"}), 400
 

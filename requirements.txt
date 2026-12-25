@@ -3,10 +3,10 @@ Flask==3.1.3
 Flask-SQLAlchemy==3.1.1
 Flask-Migrate==4.1.0
 Flask-Login==0.6.3
-Flask-SocketIO==5.7.2
+Flask-SocketIO==5.7.3
 
 # OAuth / OIDC
-Authlib==1.9.10
+Authlib==1.9.12
 PyJWT==2.15.1
 
 # SAML 2.0 SSO (requires xmlsec system libs — see Dockerfile / docs/design/SAML_SCIM.md)
@@ -16,15 +16,17 @@ python3-saml==1.16.0
 ldap3==2.9.1
 
 # Database
-SQLAlchemy==2.1.9
+SQLAlchemy==2.1.10
 alembic==1.20.1
 psycopg2-binary==2.9.13
 psycogreen==1.0.2
 
 # Web server
-# Gunicorn 26 removed the eventlet worker; keep 25.x while SocketIO uses eventlet.
-gunicorn==25.3.0
-eventlet==0.41.3
+# Socket.IO runs on the gunicorn gevent worker (eventlet is deprecated and
+# was removed from gunicorn 26+). Keep a single worker unless REDIS_URL is set
+# for Flask-SocketIO message_queue + sticky sessions.
+gunicorn==27.0.1
+gevent==26.9.0
 
 # Security and forms
 Flask-WTF==1.3.0
@@ -49,8 +51,8 @@ openpyxl==3.1.5
 WeasyPrint==70.0
 pydyf==0.13.0
 Pillow==13.0.0
-reportlab==5.1.2
-pikepdf>=10.18.3
+reportlab==5.1.3
+pikepdf>=10.18.5
 
 # Background tasks
 APScheduler==3.11.3
@@ -66,25 +68,25 @@ Flask-Babel==4.0.0
 Babel==2.19.0
 
 # Security
-cryptography==50.0.2
+cryptography==51.0.1
 defusedxml==0.7.1
 markdown==3.11.4
 bleach==6.4.0
-pyotp==2.12.2
+pyotp==2.12.5
 
 # Analytics and Monitoring
 python-json-logger==4.2.0
-sentry-sdk==3.0.1
-prometheus-client==0.26.0
+sentry-sdk==3.1.0
+prometheus-client==0.27.0
 
 # OpenTelemetry (OTLP traces + metrics; aligns instrumentation 0.66b1 with SDK 1.45)
-opentelemetry-api==1.45.2
-opentelemetry-sdk==1.45.2
-opentelemetry-exporter-otlp-proto-http==1.45.2
-opentelemetry-instrumentation==0.66b2
-opentelemetry-instrumentation-flask==0.66b2
-opentelemetry-instrumentation-sqlalchemy==0.66b2
-opentelemetry-semantic-conventions==0.66b2
+opentelemetry-api==1.46.2
+opentelemetry-sdk==1.46.2
+opentelemetry-exporter-otlp-proto-http==1.46.2
+opentelemetry-instrumentation==0.67b2
+opentelemetry-instrumentation-flask==0.67b2
+opentelemetry-instrumentation-sqlalchemy==0.67b2
+opentelemetry-semantic-conventions==0.67b2
 
 # API Documentation
 flask-swagger-ui==5.36.0
@@ -95,14 +97,18 @@ marshmallow==4.4.0
 pytesseract==0.3.13
 
 # Payment Gateway Integration
-stripe==17.1.0
+stripe==17.2.0
 
 # Calendar Integration
-google-api-python-client==2.202.0
+google-api-python-client==2.204.1
 google-auth-httplib2==0.4.4
-google-auth-oauthlib==1.5.0
-icalendar==7.3.2
+google-auth-oauthlib==1.6.0
+icalendar==7.3.3
 
 # Redis for caching
-redis==8.2.0
+redis==8.2.1
 hiredis==3.5.0
+
+# LiteLLM SDK for the AI helper's "litellm" provider (Bedrock, Vertex, Azure, ... by model string)
+# litellm>=1.98 needs boto3, whose botocore caps python-dateutil<3, so 1.97.x is the line that resolves here.
+litellm>=1.114.1,<1.115.0

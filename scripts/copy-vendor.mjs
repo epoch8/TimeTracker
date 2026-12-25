@@ -59,6 +59,11 @@ const ASSETS = [
 
   ['sortablejs/Sortable.min.js', 'sortablejs/Sortable.min.js'],
 
+  // GridStack: freeform main dashboard layout (drag/resize).
+  // v14 removed gridstack-extra.min.css (column helpers folded into gridstack.min.css).
+  ['gridstack/dist/gridstack-all.js', 'gridstack/gridstack-all.js'],
+  ['gridstack/dist/gridstack.min.css', 'gridstack/gridstack.min.css'],
+
   // FullCalendar v7: index.global.min.js was renamed to all/global.js; styles are no
   // longer injected from the JS bundle. temporal-polyfill is a peer dependency and
   // must be loaded before the calendar script in templates.

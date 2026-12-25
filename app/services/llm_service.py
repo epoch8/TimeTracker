@@ -62,6 +62,64 @@ PROVIDER_PRESETS: Dict[str, Dict[str, Any]] = {
         "suggested_models": ["auto"],
         "chat_path": "/v1/chat/completions",
     },
+    "atlascloud": {
+        "base_url": "https://api.atlascloud.ai",
+        "requires_key": True,
+        "default_model": "deepseek-ai/deepseek-v4.1-flash",
+        "suggested_models": [
+            "deepseek-ai/deepseek-v4.1-flash",
+            "moonshotai/kimi-k3",
+            "zai-org/glm-5.2",
+            "qwen/qwen3.5-397b-a17b",
+        ],
+        "chat_path": "/v1/chat/completions",
+    },
+    "cheaperinference": {
+        "base_url": "https://api.cheaperinference.com",
+        "requires_key": True,
+        "default_model": "gpt-4.1-mini",
+        "suggested_models": ["gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini"],
+        "chat_path": "/v1/chat/completions",
+    },
+    "infer": {
+        "base_url": "https://infer.flow7.org",
+        "requires_key": True,
+        "default_model": "infer/claude-opus-5-5:low-cost",
+        "suggested_models": [
+            "infer/claude-opus-5-5:low-cost",
+            "infer/gpt-6.3-astra:low-cost",
+            "infer/grok-4.7:low-cost",
+        ],
+        "chat_path": "/v1/chat/completions",
+    },
+    "martllm": {
+        "base_url": "https://api.martllm.com",
+        "requires_key": True,
+        "default_model": "deepseek/deepseek-v4.1-flash",
+        "suggested_models": [
+            "deepseek/deepseek-v4.1-flash",
+            "anthropic/claude-sonnet-5.5",
+            "z-ai/glm-5.3",
+            "google/gemini-3-6-flash",
+        ],
+        "chat_path": "/v1/chat/completions",
+    },
+    # Routed in-process through the LiteLLM SDK instead of a raw HTTP POST, so the model string
+    # picks the upstream (e.g. "bedrock/...", "vertex_ai/...", "azure/..."). The base URL is optional
+    # and only needed to point at a LiteLLM proxy; the API key falls back to provider env vars.
+    "litellm": {
+        "base_url": "",
+        "requires_key": False,
+        "default_model": "",
+        "suggested_models": [
+            "openai/gpt-4o-mini",
+            "anthropic/claude-sonnet-4-5",
+            "gemini/gemini-2.0-flash",
+            "bedrock/anthropic.claude-3-5-sonnet-20240620-v1:0",
+            "ollama/llama3.1",
+        ],
+        "sdk": True,
+    },
     "openai_compatible": {
         "base_url": "",
         "requires_key": True,
@@ -80,6 +138,8 @@ PROVIDER_PRESETS: Dict[str, Dict[str, Any]] = {
 
 NAMED_PROVIDERS = set(PROVIDER_PRESETS.keys())
 HOSTED_PROVIDERS = {name for name, preset in PROVIDER_PRESETS.items() if preset.get("requires_key")}
+# Providers called through an SDK rather than the OpenAI-compatible HTTP path; base URL is optional.
+SDK_PROVIDERS = {name for name, preset in PROVIDER_PRESETS.items() if preset.get("sdk")}
 ROUTING_STRATEGIES = {"cost", "quality", "balanced"}
 
 
@@ -150,9 +210,9 @@ class LLMService:
     def ensure_enabled(self) -> None:
         if not self.config.enabled:
             raise AIServiceError("AI helper is disabled.", "ai_disabled", 503)
-        if not self.config.base_url or not self.config.model:
-            raise AIServiceError("AI helper is not fully configured.", "ai_not_configured", 400)
         provider = self.config.provider
+        if not self.config.model or (not self.config.base_url and provider not in SDK_PROVIDERS):
+            raise AIServiceError("AI helper is not fully configured.", "ai_not_configured", 400)
         if provider in HOSTED_PROVIDERS and not self.config.api_key:
             raise AIServiceError("Hosted AI provider requires an API key.", "ai_missing_api_key", 400)
 
@@ -346,6 +406,8 @@ class LLMService:
         raise AIServiceError("Unsupported AI action.", "unsupported_action", 400)
 
     def _chat_completion(self, messages: List[Dict[str, str]], max_tokens: int = 700) -> Dict[str, Any]:
+        if self.config.provider == "litellm":
+            return self._litellm_completion(messages, max_tokens)
         url = self.config.chat_completions_url()
         headers = {"Accept": "application/json", "Content-Type": "application/json"}
         if self.config.provider in HOSTED_PROVIDERS and self.config.api_key:
@@ -381,6 +443,49 @@ class LLMService:
             content = ((choices[0] or {}).get("message") or {}).get("content") or ""
         return {"content": content, "raw": data}
 
+    def _litellm_completion(self, messages: List[Dict[str, str]], max_tokens: int) -> Dict[str, Any]:
+        """Call the configured model through the LiteLLM SDK and map its errors to AIServiceError."""
+        try:
+            import litellm
+            from openai import OpenAIError
+        except ImportError as exc:
+            raise AIServiceError(
+                "The LiteLLM provider needs the litellm package installed on the server.", "ai_not_configured", 503
+            ) from exc
+
+        kwargs: Dict[str, Any] = {
+            "model": self.config.model,
+            "messages": messages,
+            "temperature": 0.2,
+            "max_tokens": max_tokens,
+            "timeout": self.config.timeout_seconds,
+            # Some upstreams reject OpenAI params (e.g. temperature on reasoning models); drop instead of failing.
+            "drop_params": True,
+        }
+        # Blank key or base URL: let LiteLLM use the provider's own env vars (OPENAI_API_KEY, AWS_*, ...).
+        if self.config.api_key:
+            kwargs["api_key"] = self.config.api_key
+        if self.config.base_url:
+            kwargs["api_base"] = self.config.base_url
+
+        try:
+            response = litellm.completion(**kwargs)
+        except litellm.exceptions.Timeout as exc:
+            raise AIServiceError("AI provider timed out.", "ai_timeout", 504) from exc
+        except litellm.exceptions.APIConnectionError as exc:
+            raise AIServiceError("AI provider is not reachable.", "ai_unreachable", 502) from exc
+        except OpenAIError as exc:
+            # LiteLLM's AuthenticationError, BadRequestError, RateLimitError, ... subclass openai's errors.
+            status = getattr(exc, "status_code", None) or 502
+            raise AIServiceError("AI provider rejected the request.", "ai_provider_error", status) from exc
+
+        data = response.model_dump() if hasattr(response, "model_dump") else dict(response)
+        choices = data.get("choices") or []
+        content = ""
+        if choices:
+            content = ((choices[0] or {}).get("message") or {}).get("content") or ""
+        return {"content": content, "raw": data}
+
     def _build_messages(
         self, prompt: str, context: Dict[str, Any], history: List[Dict[str, str]]
     ) -> List[Dict[str, str]]:
@@ -408,7 +513,15 @@ class LLMService:
     def _extract_actions(self, content: str) -> List[Dict[str, Any]]:
         candidates = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", content, flags=re.DOTALL)
         if not candidates:
-            candidates = re.findall(r"(\{\s*\"actions\"\s*:\s*\[.*?\]\s*\})", content, flags=re.DOTALL)
+            # Unfenced block: decode from each '{"actions":' so lists nested in a payload
+            # do not end the match early (a lazy regex stops at the first "]").
+            decoder = json.JSONDecoder()
+            for match in re.finditer(r"\{\s*\"actions\"\s*:", content):
+                try:
+                    _, end = decoder.raw_decode(content, match.start())
+                except ValueError:
+                    continue
+                candidates.append(content[match.start() : end])
         for candidate in candidates:
             try:
                 parsed = json.loads(candidate)

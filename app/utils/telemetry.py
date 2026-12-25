@@ -42,8 +42,10 @@ def is_telemetry_enabled() -> bool:
     """
     Check if telemetry is enabled.
 
-    Checks both environment variable and user preference from installation config.
-    User preference takes precedence over environment variable.
+    When ``ENABLE_TELEMETRY`` is set in the environment (tests/ops override or
+    kill-switch), that value wins. When unset, use the Admin/setup preference
+    from installation config (new installs default on; missing preference stays
+    off until consent is answered).
     """
     # Environment variable takes precedence for tests/CI and explicit overrides
     env_value = os.getenv("ENABLE_TELEMETRY")
@@ -62,7 +64,7 @@ def is_telemetry_enabled() -> bool:
     except Exception:
         pass
 
-    # Default disabled if not explicitly enabled
+    # No phone-home before setup completes or when preference is unset
     return False
 
 
@@ -77,7 +79,7 @@ except Exception:
 
 def send_telemetry_ping(event_type: str = "install", extra_data: Optional[dict] = None) -> bool:
     """
-    Send an opt-in install census ping.
+    Send an install census ping when sharing is enabled.
 
     ``install`` maps to first_seen (idempotent); other types map to heartbeat.
     ``extra_data`` is ignored for the fixed census schema (kept for API compat).
@@ -103,8 +105,33 @@ def send_install_ping() -> bool:
     return send_telemetry_ping(event_type="install")
 
 
+def send_census_on_opt_in() -> bool:
+    """
+    Send census events immediately after sharing is enabled.
+
+    Tries first_seen (idempotent), then upgraded-if-needed, then always a
+    heartbeat so the install appears in the census without waiting for the
+    daily job or being blocked by a legacy /data/telemetry_sent marker.
+    """
+    if not is_telemetry_enabled():
+        return False
+
+    try:
+        from app.config.analytics_defaults import has_census_configured
+        from app.telemetry.service import send_base_first_seen, send_base_heartbeat, send_base_upgraded_if_needed
+
+        if not has_census_configured():
+            return False
+
+        send_base_first_seen()
+        send_base_upgraded_if_needed()
+        return bool(send_base_heartbeat())
+    except Exception:
+        return False
+
+
 def send_update_ping(old_version: str, new_version: str) -> bool:
-    """Send an upgraded census event when the app version changes (opt-in)."""
+    """Send an upgraded census event when the app version changes (when sharing)."""
     if not is_telemetry_enabled():
         return False
     try:

@@ -74,8 +74,8 @@ When enabled, sends error reports to Sentry.
 **Retention:** Based on your Sentry plan (typically 90 days)  
 **Access:** Team members with Sentry access
 
-#### 4. Install census - Optional & Opt-In
-**Default:** Disabled (setup wizard / Admin → Usage statistics / `ENABLE_TELEMETRY`)  
+#### 4. Install census - Optional & Opt-Out (new installs)
+**Default:** Enabled for new installs (setup wizard checkbox checked; uncheck to opt out). Leave `ENABLE_TELEMETRY` unset unless you need an ops override. Existing installs that previously declined stay off until an admin answers the one-time re-consent card.  
 **Purpose:** Anonymous active-install counts and version/platform mix for the TimeTracker project.
 
 **Data collected (no PII):**
@@ -92,7 +92,7 @@ When enabled, sends error reports to Sentry.
 **Retention:** Idle installs purged after ~60 days  
 **Access:** Project maintainers only (aggregates; not your business data)
 
-**Consent:** Nothing is sent unless you opt in. Turn off anytime in Admin → Settings or Usage statistics.
+**Consent:** New installs share by default; uncheck during setup or turn off anytime in Admin → Settings or Usage statistics. Nothing is sent while sharing is off.
 
 ## Anonymization & Hashing
 
@@ -125,7 +125,7 @@ When you enable optional services, data is sent to:
 | Service | Data Sent | Purpose | Control |
 |---------|-----------|---------|---------|
 | Sentry | Errors, request context | Error monitoring | Set `SENTRY_DSN` |
-| Install census | Anonymous install heartbeat | Field install overview | Opt in via Admin / `ENABLE_TELEMETRY` |
+| Install census | Anonymous install heartbeat | Field install overview | Disable via Admin / `ENABLE_TELEMETRY=false` |
 
 ### Self-Hosting
 
@@ -134,7 +134,7 @@ You can self-host optional operational services:
 - **Prometheus**: Already self-hosted by default
 - **Operator OTLP**: Point `OTEL_EXPORTER_OTLP_*` at your own collector
 
-The install census (if you opt in) is received by the TimeTracker project’s hosted service. You do not install or run a census server.
+The install census (when sharing is enabled) is received by the TimeTracker project’s hosted service. You do not install or run a census server.
 
 ## Your Rights (GDPR Compliance)
 
@@ -165,7 +165,7 @@ Data automatically expires based on retention settings.
 Use Sentry's data deletion features or contact support.
 
 #### Install census
-Set `ENABLE_TELEMETRY=false` (or disable in Admin) to stop sending. Idle census rows expire after ~60 days; contact the project with your `install_id` for earlier deletion.
+Disable in Admin → Usage statistics (or set `ENABLE_TELEMETRY=false` as an ops kill-switch) to stop sending. Idle census rows expire after ~60 days; contact the project with your `install_id` for earlier deletion.
 
 ### 4. Export Your Data
 All data can be exported:
