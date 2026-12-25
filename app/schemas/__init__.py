@@ -8,7 +8,7 @@ from .comment_schema import CommentCreateSchema, CommentSchema, CommentUpdateSch
 from .expense_schema import ExpenseCreateSchema, ExpenseSchema, ExpenseUpdateSchema
 from .invoice_schema import InvoiceCreateSchema, InvoiceSchema, InvoiceUpdateSchema
 from .payment_schema import PaymentCreateSchema, PaymentSchema, PaymentUpdateSchema
-from .project_schema import ProjectCreateSchema, ProjectSchema, ProjectUpdateSchema
+from .project_schema import ProjectCreateSchema, ProjectRuleUpdateSchema, ProjectSchema, ProjectUpdateSchema
 from .task_schema import TaskCreateSchema, TaskSchema, TaskUpdateSchema
 from .time_entry_schema import TimeEntryCreateSchema, TimeEntrySchema, TimeEntryUpdateSchema
 from .user_schema import UserCreateSchema, UserSchema, UserUpdateSchema
@@ -20,6 +20,7 @@ __all__ = [
     "ProjectSchema",
     "ProjectCreateSchema",
     "ProjectUpdateSchema",
+    "ProjectRuleUpdateSchema",
     "InvoiceSchema",
     "InvoiceCreateSchema",
     "InvoiceUpdateSchema",

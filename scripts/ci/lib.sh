@@ -93,6 +93,8 @@ _ci_security_tests=(
   tests/test_time_entry_duplication.py::test_admin_can_duplicate_any_entry
   tests/test_admin_settings_logo.py::test_logo_upload_requires_admin
   tests/test_admin_settings_logo.py::test_remove_logo_requires_admin
+  tests/test_workflow_owner_permissions.py::test_project_the_owner_cannot_open_stays_as_it_is
+  tests/test_workflow_owner_permissions.py::test_update_project_refuses_other_fields_and_invalid_values
 )
 
 ci_security_pytest() {

@@ -3,8 +3,9 @@ Schemas for project serialization and validation.
 """
 
 from decimal import Decimal
+from typing import Any, Dict
 
-from marshmallow import Schema, fields, validate
+from marshmallow import Schema, fields, pre_load, validate
 
 from app.constants import ProjectStatus
 
@@ -66,3 +67,29 @@ class ProjectUpdateSchema(Schema):
     estimated_hours = fields.Float(allow_none=True)
     budget_amount = fields.Decimal(allow_none=True, places=2)
     budget_threshold_percent = fields.Int(allow_none=True, validate=validate.Range(min=0, max=100))
+
+
+class ProjectRuleUpdateSchema(Schema):
+    """The fields of a project that a workflow rule can set. Any other field is an error."""
+
+    error_messages = {"unknown": "A workflow rule cannot set this field."}
+
+    name = fields.Str(validate=validate.Length(min=1, max=200))
+    description = fields.Str(allow_none=True)
+    billable = fields.Bool()
+    hourly_rate = fields.Decimal(allow_none=True, places=2, validate=validate.Range(min=0))
+    billing_ref = fields.Str(allow_none=True, validate=validate.Length(max=100))
+    code = fields.Str(allow_none=True, validate=validate.Length(max=20))
+    color = fields.Str(allow_none=True, validate=validate.Regexp(r"^#[0-9A-Fa-f]{6}\Z"))
+    status = fields.Str(validate=validate.OneOf([s.value for s in ProjectStatus]))
+    estimated_hours = fields.Float(allow_none=True, validate=validate.Range(min=0))
+    budget_amount = fields.Decimal(allow_none=True, places=2, validate=validate.Range(min=0))
+    budget_threshold_percent = fields.Int(validate=validate.Range(min=0, max=100))
+
+    @pre_load
+    def clean_texts(self, data: Dict[str, Any], **kwargs: Any) -> Dict[str, Any]:
+        """Strip the texts, clear a field with an empty text and write the code in capitals, as the project form does"""
+        data = {key: (value.strip() or None) if isinstance(value, str) else value for key, value in data.items()}
+        if isinstance(data.get("code"), str):
+            data["code"] = data["code"].upper()
+        return data
