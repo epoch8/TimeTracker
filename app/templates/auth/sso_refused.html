@@ -1,0 +1,17 @@
+{% extends "auth/_auth_shell.html" %}
+
+{% block title %}{{ _('Access Denied') }} - {{ app_name }}{% endblock %}
+
+{% block content %}
+<h1 class="text-2xl font-bold tracking-tight">{{ _('Access Denied') }}</h1>
+<p class="mt-2 text-sm text-text-muted-light dark:text-text-muted-dark">
+    {{ _('Your access is not set up yet. Please contact your manager.') }}
+</p>
+{% if not can_switch_account %}
+<p class="mt-2 text-sm text-text-muted-light dark:text-text-muted-dark">
+    {{ _('To use another account, first sign out at your sign-in provider.') }}
+</p>
+{% endif %}
+{# A link, not a form: the content security policy stops a form that leads to the provider #}
+<a href="{{ url_for('client_portal.logout') }}" class="btn btn-primary w-full mt-6">{% if can_switch_account %}{{ _('Sign out and use another account') }}{% else %}{{ _('Back to sign in') }}{% endif %}</a>
+{% endblock %}

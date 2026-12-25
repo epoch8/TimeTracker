@@ -3,6 +3,7 @@ import io
 import json
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from typing import Optional
 
 from flask import (
     Blueprint,
@@ -26,19 +27,47 @@ from sqlalchemy.orm import joinedload
 import app as app_module
 from app import db, log_event, track_event
 from app.models import Client, ClientAttachment, Contact, CustomFieldDefinition, Project, Settings, TimeEntry
+from app.services.client_portal_access_service import ClientPortalAccessService
+from app.services.client_portal_people_service import ClientPortalPeopleService
 from app.services.client_service import ClientService
+from app.services.client_visibility import portal_sections, time_view
 from app.services.prepayment_service import PrepaymentService
+from app.utils.auth_method import client_passwords_allowed, client_sso_enabled
 from app.utils.db import safe_commit
 from app.utils.email import send_client_portal_password_setup_email
 from app.utils.error_handling import safe_log
+from app.utils.module_helpers import is_module_enabled
 from app.utils.module_registry import ModuleRegistry
 from app.utils.permissions import admin_or_permission_required
 from app.utils.timezone import convert_app_datetime_to_user
 
 _client_service = ClientService()
 _prepayment_service = PrepaymentService()
+_portal_access_service = ClientPortalAccessService()
+_portal_people_service = ClientPortalPeopleService()
+
+# Any of them opens pages about clients in general; for one client user_can_edit_client() decides
+_EDIT_PERMISSIONS = ("edit_clients", "edit_all_clients", "edit_own_clients")
 
 clients_bp = Blueprint("clients", __name__)
+
+
+@clients_bp.context_processor
+def _portal_card():
+    """What the client page shows about the portal: its sections and hours, and how clients may sign in to it."""
+    return {
+        "client_portal_sections": portal_sections,
+        "client_time_view": time_view,
+        "portal_uses_sso": client_sso_enabled(),
+        "portal_uses_passwords": client_passwords_allowed(),
+    }
+
+
+def _count_people_waiting() -> Optional[int]:
+    """How many people wait for access to a portal; None for those who may not see them."""
+    if client_sso_enabled() and (current_user.is_admin or current_user.has_any_permission(*_EDIT_PERMISSIONS)):
+        return _portal_people_service.count_waiting()
+    return None
 
 
 def _wants_json_response() -> bool:
@@ -221,6 +250,7 @@ def list_clients():
     return render_template(
         "clients/list.html",
         clients=clients,
+        people_waiting=_count_people_waiting(),
         status=status,
         search=search,
         custom_field_definitions=custom_field_definitions,
@@ -623,6 +653,36 @@ def view_client(client_id):
     )
 
 
+def _flash_portal_hints(client: Client, password_changed: bool) -> None:
+    """What to do next after the portal settings of a client were saved."""
+    if _portal_access_service.nobody_can_sign_in(client):
+        if client_sso_enabled():
+            flash(
+                _(
+                    "Nobody can sign in to this portal yet. Ask the people of this client to sign in once, then open Clients > Waiting for access."
+                ),
+                "info",
+            )
+        else:
+            flash(
+                _(
+                    "Nobody can sign in to this portal yet. Give a user access to it, or set a portal username and password."
+                ),
+                "info",
+            )
+    if password_changed:
+        for email, count in _portal_access_service.other_invoice_emails(client):
+            flash(
+                ngettext(
+                    "%(num)d open invoice still uses %(email)s. Its reminders go to that address.",
+                    "%(num)d open invoices still use %(email)s. Their reminders go to that address.",
+                    count,
+                    email=email,
+                ),
+                "warning",
+            )
+
+
 @clients_bp.route("/clients/<int:client_id>/edit", methods=["GET", "POST"])
 @login_required
 def edit_client(client_id):
@@ -731,17 +791,9 @@ def edit_client(client_id):
 
         # Validate portal settings
         if portal_enabled:
-            if not portal_username:
-                flash(_("Portal username is required when enabling portal access."), "error")
-                custom_field_definitions = CustomFieldDefinition.get_active_definitions("client")
-                return render_template(
-                    "clients/edit.html", client=client, custom_field_definitions=custom_field_definitions
-                )
-
-            # Check if portal username is already taken by another client
-            existing_client = Client.query.filter_by(portal_username=portal_username).first()
-            if existing_client and existing_client.id != client.id:
-                flash(_("This portal username is already in use by another client."), "error")
+            checked = _portal_access_service.check_settings(client, portal_username, portal_password)
+            if not checked["success"]:
+                flash(checked["message"], "error")
                 custom_field_definitions = CustomFieldDefinition.get_active_definitions("client")
                 return render_template(
                     "clients/edit.html", client=client, custom_field_definitions=custom_field_definitions
@@ -794,7 +846,6 @@ def edit_client(client_id):
         client.prepaid_reset_day = prepaid_reset_day
         was_billable = bool(getattr(client, "billable", True))
         client.billable = client_billable
-        client.portal_enabled = portal_enabled
         client.portal_issues_enabled = portal_issues_enabled if portal_enabled else False
         custom_domain = (request.form.get("custom_domain") or "").strip().lower()
         if custom_domain:
@@ -812,15 +863,11 @@ def edit_client(client_id):
             client.custom_domain = None
         client.custom_fields = custom_fields if custom_fields else None
 
-        # Update portal credentials
-        if portal_enabled:
-            client.portal_username = portal_username
-            if portal_password:  # Only update password if provided
-                client.set_portal_password(portal_password)
-        else:
-            # Disable portal - clear credentials
-            client.portal_username = None
-            client.portal_password_hash = None
+        _portal_access_service.save_settings(client, portal_enabled, portal_username, portal_password)
+        if "portal_time" in request.form:  # sent with the sections, checked or not
+            sections = request.form.getlist("portal_sections") + ["issues"] * portal_issues_enabled
+            not_shown = [] if is_module_enabled("prepayments") else ["prepayment"]
+            _portal_access_service.save_sections(client, sections, request.form["portal_time"], keep=not_shown)
 
         # Reminder policy (Phase 4)
         rp_id_raw = request.form.get("reminder_policy_id", "").strip()
@@ -862,6 +909,8 @@ def edit_client(client_id):
         if client.currency_code and not had_currency:
             for warning in _client_service.currency_service.first_fill_warnings(client.currency_code, client):
                 flash(warning, "warning")
+
+        _flash_portal_hints(client, password_changed=portal_enabled and bool(portal_password))
         return redirect(url_for("clients.view_client", client_id=client.id))
 
     # Load active custom field definitions for the form
@@ -894,8 +943,12 @@ def send_portal_password_email(client_id):
         flash(_("You do not have permission to send portal emails"), "error")
         return redirect(url_for("clients.view_client", client_id=client_id))
 
+    if not client_passwords_allowed():
+        flash(_("Clients sign in with single sign-on, not with a portal password."), "error")
+        return redirect(url_for("clients.edit_client", client_id=client_id))
+
     # Check if portal is enabled and username is set
-    if not client.portal_enabled:
+    if not client.portal_open:
         flash(_("Client portal is not enabled for this client."), "error")
         return redirect(url_for("clients.edit_client", client_id=client_id))
 
@@ -954,6 +1007,86 @@ def send_portal_password_email(client_id):
         flash(_("An error occurred while sending the email: %(error)s", error=str(e)), "error")
 
     return redirect(url_for("clients.edit_client", client_id=client_id))
+
+
+def _get_editable_client_or_403(client_id: int) -> Client:
+    """The client, if the current user may see and edit it"""
+    from app.utils.permissions import user_can_edit_client
+    from app.utils.scope_filter import user_can_access_client
+
+    client = Client.query.get_or_404(client_id)
+    if not user_can_access_client(current_user, client_id) or not user_can_edit_client(current_user, client):
+        abort(403)
+    return client
+
+
+@clients_bp.route("/clients/<int:client_id>/portal-people/<int:person_id>/remove", methods=["POST"])
+@login_required
+def remove_portal_person(client_id, person_id):
+    """Take the access to the portal of a client away from one person"""
+    client = _get_editable_client_or_403(client_id)
+    result = _portal_people_service.remove(person_id, client)
+    _answer_people_change(result, "client.portal_access_removed", client_id=client.id, person_id=person_id)
+    return redirect(url_for("clients.edit_client", client_id=client.id))
+
+
+@clients_bp.route("/clients/waiting-for-access")
+@login_required
+@admin_or_permission_required(*_EDIT_PERMISSIONS)
+def waiting_for_access():
+    """People who signed in through OIDC and wait for access to the portal of a client"""
+    return render_template(
+        "clients/waiting_for_access.html",
+        pagination=_portal_people_service.get_waiting(request.args.get("page", 1, type=int)),
+        clients=_portal_people_service.clients_to_choose(current_user),
+    )
+
+
+@clients_bp.route("/clients/waiting-for-access/<int:person_id>/give", methods=["POST"])
+@login_required
+def give_portal_access(person_id):
+    """Let a waiting person into the portal of the chosen client"""
+    client_id = request.form.get("client_id", 0, type=int)
+    if not 0 < client_id < 2**31:
+        flash(_("Choose a client."), "error")
+        return _back_to_waiting_list()
+    client = _get_editable_client_or_403(client_id)
+    result = _portal_people_service.give_access(person_id, client, current_user.id)
+    _answer_people_change(result, "client.portal_access_given", client_id=client.id, person_id=person_id)
+    return _back_to_waiting_list()
+
+
+@clients_bp.route("/clients/waiting-for-access/<int:person_id>/dismiss", methods=["POST"])
+@login_required
+@admin_or_permission_required(*_EDIT_PERMISSIONS)
+def dismiss_waiting_person(person_id):
+    """Take a person off the list of those who wait for access"""
+    result = _portal_people_service.dismiss(person_id)
+    _answer_people_change(result, "client.portal_access_dismissed", person_id=person_id)
+    return _back_to_waiting_list()
+
+
+def _back_to_waiting_list():
+    """To the page of the list where the button was."""
+    return redirect(url_for("clients.waiting_for_access", page=request.args.get("page", type=int)))
+
+
+def _answer_people_change(result: dict, event: str, **properties) -> None:
+    if result["success"]:
+        app_module.log_event(event, user_id=current_user.id, **properties)
+    flash(result["message"], "success" if result["success"] else "error")
+
+
+@clients_bp.route("/clients/<int:client_id>/end-portal-sessions", methods=["POST"])
+@login_required
+def end_portal_sessions(client_id):
+    """Sign everybody out of the portal of a client"""
+    client = _get_editable_client_or_403(client_id)
+    result = _portal_access_service.end_sessions(client)
+    if result["success"]:
+        app_module.log_event("client.portal_sessions_ended", user_id=current_user.id, client_id=client.id)
+    flash(result["message"], "success" if result["success"] else "error")
+    return redirect(url_for("clients.edit_client", client_id=client.id))
 
 
 @clients_bp.route("/clients/<int:client_id>/archive", methods=["POST"])

@@ -294,7 +294,7 @@ class Invoice(db.Model):
         """What of the invoice is paid from the client's prepayment now; without what was given back to it."""
         from app.models.payments import Payment
 
-        draws = self.payments.filter(~Payment.client_money(), Payment.status == "completed")
+        draws = self.payments.filter(Payment.from_prepayment())
         return draws.with_entities(db.func.sum(Payment.amount)).scalar() or Decimal("0")
 
     @property

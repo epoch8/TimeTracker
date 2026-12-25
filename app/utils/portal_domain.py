@@ -31,7 +31,7 @@ def resolve_portal_client_for_host(host: Optional[str] = None):
             return None
 
         client = Client.query.filter(Client.custom_domain == hostname).first()
-        if not client or not client.is_active or not client.has_portal_access:
+        if not client or not client.portal_open:
             return None
         return client
     except Exception:

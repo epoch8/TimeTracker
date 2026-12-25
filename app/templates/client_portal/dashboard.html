@@ -24,7 +24,11 @@
         <div>
             <h3 class="text-lg font-semibold text-text-light dark:text-text-dark">{{ _('Welcome to your client portal') }}</h3>
             <p class="mt-1 text-sm text-text-muted-light dark:text-text-muted-dark">
+                {% if portal_sections.issuperset(['projects', 'invoices', 'time_entries']) %}
                 {{ _('You are signed in as %(client_name)s. Projects, invoices, and time entries will appear here once your team shares them with you.', client_name=client.name) }}
+                {% else %}
+                {{ _('You are signed in as %(client_name)s. What your team shares with you will appear here.', client_name=client.name) }}
+                {% endif %}
             </p>
         </div>
     </div>
@@ -32,46 +36,29 @@
 {% endif %}
 
 {# Customize dashboard button #}
+{% if open_widgets %}
 <div class="mb-4 flex justify-end">
     <button type="button" id="dashboard-customize-btn" class="inline-flex items-center px-4 py-2 rounded-lg border border-border-light dark:border-border-dark bg-card-light dark:bg-card-dark text-text-light dark:text-text-dark hover:bg-background-light dark:hover:bg-background-dark transition-colors text-sm font-medium">
         <i class="fas fa-cog mr-2"></i>{{ _('Customize dashboard') }}
     </button>
 </div>
-
-{# Widget area: render only widgets in widget_ids, in widget_order; else default layout #}
-{% set widget_ids_set = widget_ids | default([]) | list %}
-{% set order = widget_order | default(widget_ids) | default([]) | list %}
-{% if not order %}
-    {% set order = ['stats', 'pending_actions', 'projects', 'invoices', 'time_entries'] %}
 {% endif %}
 
+{# Widget area: the widgets that are chosen and belong to an open section, in the chosen order #}
 <div id="dashboard-widgets">
-{% if widget_ids_set %}
-    {% for w in order %}
-        {% if w in widget_ids_set %}
-            {% if w == 'stats' %}
-                {% include 'client_portal/widgets/stats.html' %}
-            {% elif w == 'pending_actions' %}
-                {% include 'client_portal/widgets/pending_actions.html' %}
-            {% elif w == 'projects' %}
-                {% include 'client_portal/widgets/projects.html' %}
-            {% elif w == 'invoices' %}
-                {% include 'client_portal/widgets/invoices.html' %}
-            {% elif w == 'time_entries' %}
-                {% include 'client_portal/widgets/time_entries.html' %}
-            {% endif %}
+    {% for w in widget_order %}
+        {% if w == 'stats' %}
+            {% include 'client_portal/widgets/stats.html' %}
+        {% elif w == 'pending_actions' %}
+            {% include 'client_portal/widgets/pending_actions.html' %}
+        {% elif w == 'projects' %}
+            {% include 'client_portal/widgets/projects.html' %}
+        {% elif w == 'invoices' %}
+            {% include 'client_portal/widgets/invoices.html' %}
+        {% elif w == 'time_entries' %}
+            {% include 'client_portal/widgets/time_entries.html' %}
         {% endif %}
     {% endfor %}
-{% else %}
-    {# Default: show all widgets in default order when no preferences saved #}
-    {% include 'client_portal/widgets/stats.html' %}
-    {% include 'client_portal/widgets/pending_actions.html' %}
-    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
-        {% include 'client_portal/widgets/projects.html' %}
-        {% include 'client_portal/widgets/invoices.html' %}
-    </div>
-    {% include 'client_portal/widgets/time_entries.html' %}
-{% endif %}
 </div>
 
 {# Customize dashboard modal #}
@@ -83,9 +70,9 @@
                 <h3 class="text-lg font-bold text-text-light dark:text-text-dark" id="modal-title">{{ _('Customize dashboard') }}</h3>
                 <p class="mt-1 text-sm text-text-muted-light dark:text-text-muted-dark">{{ _('Choose which widgets to show and their order.') }}</p>
                 <div class="mt-4 space-y-3" id="dashboard-widget-checkboxes">
-                    {% for w in ['stats', 'pending_actions', 'projects', 'invoices', 'time_entries'] %}
+                    {% for w in open_widgets %}
                     <label class="flex items-center space-x-3 cursor-pointer p-2 rounded-lg hover:bg-background-light dark:hover:bg-background-dark">
-                        <input type="checkbox" class="dashboard-widget-cb rounded border-border-light dark:border-border-dark text-primary focus:ring-primary" value="{{ w }}" {% if w in widget_ids_set %}checked{% endif %}>
+                        <input type="checkbox" class="dashboard-widget-cb rounded border-border-light dark:border-border-dark text-primary focus:ring-primary" value="{{ w }}" {% if w in widget_ids %}checked{% endif %}>
                         <span class="text-text-light dark:text-text-dark">
                             {% if w == 'stats' %}{{ _('Statistics cards') }}
                             {% elif w == 'pending_actions' %}{{ _('Pending actions') }}

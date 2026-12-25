@@ -38,6 +38,7 @@ TRACKED_MODELS = [
     "Invoice",
     "InvoiceItem",
     "Client",
+    "ClientPortalCustomization",
     "Deal",
     "User",
     "Expense",
@@ -88,6 +89,7 @@ EXCLUDED_FIELDS = {
     # Client portal credentials
     "portal_password_hash",
     "password_setup_token",
+    "portal_session_key",
     # Settings secrets (Settings._SECRET_FIELDS)
     "mail_password",
     "peppol_access_point_token",

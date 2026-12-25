@@ -539,10 +539,10 @@ Example: `2024-01-15T14:30:00Z`
                     },
                     "responses": {
                         "200": {"description": "Project updated"},
-                        "400": {"description": "Invalid currency"},
+                        "400": {"description": "Invalid client or currency"},
                         "404": {"description": "Project not found"},
                         "409": {
-                            "description": "Hours, documents or a prepayment fix the currency, a prepayment also the client"
+                            "description": "The project has work or a prepayment that fixes its client or currency"
                         },
                     },
                 },

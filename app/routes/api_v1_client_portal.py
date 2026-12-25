@@ -8,6 +8,8 @@ from flask import Blueprint, g, jsonify, request
 
 from app.models import Client, ClientAttachment, Invoice, Project, ProjectAttachment, TimeEntry
 from app.models.client_time_approval import ClientTimeApproval
+from app.services.client_time_service import ClientTimeService
+from app.services.client_visibility import CLIENT_VISIBLE_INVOICE_STATUSES, PORTAL_ROUTES, portal_sections
 from app.utils.api_auth import require_api_token
 from app.utils.api_responses import error_response, forbidden_response, validation_error_response
 
@@ -19,7 +21,7 @@ def _portal_client():
     token = getattr(g, "api_token", None)
     if token and getattr(token, "client_id", None):
         client = Client.query.get(token.client_id)
-        if client and client.is_active and client.has_portal_access:
+        if client and client.portal_open:
             return client
         return None
 
@@ -34,6 +36,9 @@ def _require_portal_client():
     client = _portal_client()
     if not client:
         return None, forbidden_response("Portal token must be bound to a client, or pass client_id with admin scope")
+    # The same sections as on the pages; a route missing in the map is refused
+    if PORTAL_ROUTES.get(request.endpoint) not in portal_sections(client):
+        return None, forbidden_response("This section is closed for the client")
     return client, None
 
 
@@ -67,6 +72,7 @@ def portal_list_invoices():
         return err
     invoices = (
         Invoice.query.filter((Invoice.client_id == client.id) | (Invoice.client_name == client.name))
+        .filter(Invoice.status.in_(CLIENT_VISIBLE_INVOICE_STATUSES))
         .order_by(Invoice.created_at.desc())
         .limit(100)
         .all()
@@ -96,7 +102,9 @@ def portal_get_invoice(invoice_id):
     client, err = _require_portal_client()
     if err:
         return err
-    inv = Invoice.query.get_or_404(invoice_id)
+    inv = Invoice.query.filter(
+        Invoice.id == invoice_id, Invoice.status.in_(CLIENT_VISIBLE_INVOICE_STATUSES)
+    ).first_or_404()
     if inv.client_id != client.id and inv.client_name != client.name:
         return forbidden_response("Invoice does not belong to this client")
     items = []
@@ -134,6 +142,9 @@ def portal_list_time_entries():
     client, err = _require_portal_client()
     if err:
         return err
+    hours = ClientTimeService(client)
+    if hours.view != "all":
+        return _billed_hours(hours)
     project_ids = [p.id for p in Project.query.filter_by(client_id=client.id).all()]
     if not project_ids:
         return jsonify({"time_entries": []})
@@ -155,6 +166,28 @@ def portal_list_time_entries():
                     "end_time": e.end_time.isoformat() if e.end_time else None,
                 }
                 for e in entries
+            ]
+        }
+    )
+
+
+def _billed_hours(hours: ClientTimeService):
+    """The hours of issued invoices in the same fields; one that the client may not see is null."""
+    is_billable = request.args.get("billable", "true").lower() in ("1", "true", "yes")
+    rows = hours.rows(200) if is_billable else []  # billed hours are billable
+    return jsonify(
+        {
+            "time_entries": [
+                {
+                    "id": row.entry_id,
+                    "project_id": row.project_id,
+                    "duration_hours": row.hours,
+                    "notes": row.notes,
+                    "billable": True,
+                    "start_time": row.day.isoformat(),
+                    "end_time": None,
+                }
+                for row in rows
             ]
         }
     )

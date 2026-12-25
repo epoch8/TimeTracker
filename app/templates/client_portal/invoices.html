@@ -1,5 +1,6 @@
 {% extends "client_portal/base.html" %}
-{% from "components/ui.html" import page_header %}
+{% from "client_portal/_payment_label.html" import payment_label %}
+{% from "components/ui.html" import page_header, pagination_nav %}
 
 {% block title %}{{ _('Invoices') }} - {{ _('Client Portal') }}{% endblock %}
 
@@ -126,7 +127,7 @@
                                 {% elif invoice.is_overdue %}fa-exclamation-triangle
                                 {% elif invoice.payment_status == 'partially_paid' %}fa-clock
                                 {% else %}fa-file-invoice{% endif %} mr-1.5"></i>
-                            {{ invoice.payment_status|replace('_', ' ')|title }}
+                            {{ payment_label(invoice, prepaid_amounts.get(invoice.id)) }}
                         </span>
                     </td>
                     <td class="py-4 px-6">
@@ -141,6 +142,7 @@
             </tbody>
         </table>
     </div>
+    {{ pagination_nav(pagination, 'client_portal.invoices', url_params={'status': status_filter}) }}
 </div>
 {% else %}
 <div class="bg-card-light dark:bg-card-dark border border-border-light dark:border-border-dark rounded-xl shadow-lg p-12">

@@ -219,6 +219,10 @@ The option needs the `manage_payments` permission and access to the client, and 
 - **Reports.** The money of a prepayment is received once, when it comes in. The payments page, its Excel file, Analytics and the payments on the Reports page do not count it again when an invoice is paid from it; the list and the file still show such payments, marked **From prepayment**; the list says **Returned to prepayment** when the money was given back. The Reports page has **Prepayments received** for the last 30 days, for users with `manage_payments` who can see all projects. In the profit of a project, a payment from a prepayment is revenue.
 - **QuickBooks** gets only the payment that the client made for the invoice. The invoice stays open there by the amount paid from the prepayment: settle it in QuickBooks with the advance you recorded.
 
+### What the client sees
+
+In the [client portal](CLIENT_PORTAL.md#prepayment) the section **Prepayment** lists the money received and returned and the invoices paid from it, with what is left. The **reference** of a record is shown there, the **internal note** is not, and neither is the estimate after unbilled work. The section is open unless you close it: see [Choosing what a client sees](CLIENT_PORTAL.md#choosing-what-a-client-sees).
+
 ### What a prepayment protects
 
 These hold with the module off too:

@@ -36,6 +36,7 @@
         <!-- Project Stats -->
         <div class="p-6">
             <div class="space-y-4">
+                {% if 'time_entries' in portal_sections %}
                 <!-- Total Hours -->
                 <div class="flex items-center justify-between p-3 bg-background-light dark:bg-background-dark rounded-lg border border-border-light dark:border-border-dark">
                     <div class="flex items-center space-x-3">
@@ -49,6 +50,7 @@
                     </div>
                 </div>
 
+                {% if portal_time_view != 'summary' %}
                 <!-- Time Entries Count -->
                 <div class="flex items-center justify-between p-3 bg-background-light dark:bg-background-dark rounded-lg border border-border-light dark:border-border-dark">
                     <div class="flex items-center space-x-3">
@@ -61,9 +63,11 @@
                         </div>
                     </div>
                 </div>
+                {% endif %}
+                {% endif %}
 
                 <!-- Hourly Rate (if available) -->
-                {% if stat.project.hourly_rate %}
+                {% if portal_time_view == 'all' and stat.project.hourly_rate %}
                 <div class="flex items-center justify-between p-3 bg-background-light dark:bg-background-dark rounded-lg border border-border-light dark:border-border-dark">
                     <div class="flex items-center space-x-3">
                         <div class="bg-purple-100 dark:bg-purple-900/30 p-2 rounded-lg">
@@ -71,7 +75,7 @@
                         </div>
                         <div>
                             <p class="text-sm font-medium text-text-muted-light dark:text-text-muted-dark">{{ _('Hourly Rate') }}</p>
-                            <p class="text-lg font-bold text-text-light dark:text-text-dark">{{ "%.2f"|format(stat.project.hourly_rate) }} {{ stat.project.client_obj.default_hourly_rate and 'EUR' or '' }}</p>
+                            <p class="text-lg font-bold text-text-light dark:text-text-dark">{{ "%.2f"|format(stat.project.hourly_rate) }} {{ stat.project.budget_currency() }}</p>
                         </div>
                     </div>
                 </div>
@@ -80,11 +84,13 @@
 
             <!-- View Details Links -->
             <div class="mt-6 pt-4 border-t border-border-light dark:border-border-dark space-y-2">
+                {% if 'time_entries' in portal_sections %}
                 <a href="{{ url_for('client_portal.time_entries', project_id=stat.project.id) }}"
                    class="w-full inline-flex items-center justify-center px-4 py-2 bg-primary hover:bg-primary/90 text-white font-medium rounded-lg transition-colors group">
                     <span>{{ _('View Time Entries') }}</span>
                     <i class="fas fa-arrow-right ml-2 group-hover:translate-x-1 transition-transform"></i>
                 </a>
+                {% endif %}
                 <a href="{{ url_for('client_portal.project_comments', project_id=stat.project.id) }}"
                    class="w-full inline-flex items-center justify-center px-4 py-2 bg-secondary-200 hover:bg-secondary-300 dark:bg-secondary-700 dark:hover:bg-secondary-600 text-secondary-900 dark:text-secondary-100 font-medium rounded-lg transition-colors group">
                     <span>{{ _('Comments') }}</span>

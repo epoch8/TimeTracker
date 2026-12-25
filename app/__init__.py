@@ -363,7 +363,7 @@ def create_app(config=None):
     # Initialize extensions
     db.init_app(app)
 
-    # Clients of invoices issued from a DRAFT-… draft are notified once the issue is committed. Registered
+    # Clients of invoices issued from any draft are notified once the issue is committed. Registered
     # after db.init_app: teardown runs in reverse, so the session is still there.
     from app.utils.billing_entities import send_issue_notifications
 
@@ -749,8 +749,9 @@ def create_app(config=None):
     def _ensure_user_authenticated_in_tests():
         try:
             if app.config.get("TESTING"):
-                from flask_login import current_user, login_user
+                from flask_login import current_user
 
+                from app.utils.client_portal_session import sign_in_user
                 from app.utils.db import safe_query
 
                 if not getattr(current_user, "is_authenticated", False):
@@ -766,7 +767,7 @@ def create_app(config=None):
                             user = safe_query(lambda: User.query.get(user_id_int), default=None)
 
                         if user and getattr(user, "is_active", True):
-                            login_user(user, remember=True)
+                            sign_in_user(user)
         except Exception:
             # Never fail the request due to this helper
             app.logger.debug("Test auth bootstrap helper failed", exc_info=True)
@@ -784,6 +785,13 @@ def create_app(config=None):
             return None
 
         return safe_query(lambda: User.query.get(user_id_int), default=None)
+
+    from flask_login import user_logged_in
+
+    from app.utils.client_portal_session import enforce_portal_access, record_user_sign_in
+
+    user_logged_in.connect(record_user_sign_in, app)
+    app.before_request(enforce_portal_access)
 
     @app.before_request
     def restrict_portal_only_users():
@@ -985,6 +993,11 @@ def create_app(config=None):
     from app.utils.setup_logging import setup_logging as _setup_logging
 
     _setup_logging(app)
+    app.logger.info(
+        "Client portal sections by default: %s; time detail: %s",
+        ", ".join(app.config["CLIENT_PORTAL_DEFAULT_SECTIONS"] or ["all"]),
+        app.config["CLIENT_PORTAL_DEFAULT_TIME_DETAIL"] or "all",
+    )
 
     # Enable query logging in development mode
     if app.config.get("FLASK_DEBUG") or app.config.get("TESTING"):
@@ -1265,7 +1278,9 @@ def create_app(config=None):
 
             from app.utils.safe_redirect import is_safe_next_url, safe_redirect_target
 
-            if (not is_authed) or request.endpoint == "auth.login" or request.path.rstrip("/").endswith("/login"):
+            if (not is_authed) and request.path.startswith("/client-portal"):
+                dest = url_for("client_portal.login")
+            elif (not is_authed) or request.endpoint == "auth.login" or request.path.rstrip("/").endswith("/login"):
                 next_url = request.args.get("next") or request.form.get("next")
                 if next_url and is_safe_next_url(next_url):
                     dest = url_for("auth.login", next=next_url)
@@ -1307,6 +1322,9 @@ def create_app(config=None):
             is_authed = bool(getattr(_cu, "is_authenticated", False))
         except Exception:
             is_authed = False
+
+        if (not is_authed) and request.path.startswith("/client-portal"):
+            return redirect(url_for("client_portal.login"))
 
         if (not is_authed) or request.endpoint == "auth.login" or request.path.rstrip("/").endswith("/login"):
             from app.utils.safe_redirect import is_safe_next_url

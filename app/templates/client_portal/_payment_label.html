@@ -1,0 +1,4 @@
+{# How an invoice is paid, in words. `prepaid`: what of it is paid from the client's prepayment. #}
+{% macro payment_label(invoice, prepaid) -%}
+{{ _('Paid from prepayment') if prepaid and invoice.is_settled and prepaid >= invoice.amount_paid else invoice.payment_status|replace('_', ' ')|title }}
+{%- endmacro %}

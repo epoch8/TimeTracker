@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from flask import current_app
+
 _VALID = frozenset({"none", "local", "oidc", "ldap", "saml", "both", "all"})
 
 
@@ -50,3 +52,19 @@ def forgot_password_available(auth_method: str | None) -> bool:
 def ldap_enabled_from_auth_method(auth_method: str | None) -> bool:
     """LDAP auth is active for this AUTH_METHOD (same as Config LDAP_ENABLED)."""
     return auth_includes_ldap(auth_method)
+
+
+def client_sso_enabled() -> bool:
+    """Whether the people of clients sign in to the client portal through OIDC."""
+    config = current_app.config
+    return bool(config["OIDC_CLIENT_PORTAL_ENABLED"]) and auth_includes_oidc(config.get("AUTH_METHOD"))
+
+
+def oidc_access_is_limited() -> bool:
+    """Whether a setting of this installation refuses some of the people who sign in through OIDC."""
+    return client_sso_enabled() or bool(current_app.config["OIDC_STAFF_GROUPS"])
+
+
+def client_passwords_allowed() -> bool:
+    """Whether clients may use a portal password: not when OIDC is the only way in, for clients too."""
+    return not (client_sso_enabled() and normalize_auth_method(current_app.config.get("AUTH_METHOD")) == "oidc")

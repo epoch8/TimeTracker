@@ -38,6 +38,7 @@ from app.models import (
     User,
     UserClient,
 )
+from app.repositories import ClientRepository
 from app.utils.auth_method import auth_includes_ldap, auth_includes_oidc, normalize_auth_method
 from app.utils.db import safe_commit
 from app.utils.error_handling import DEFAULT_CLIENT_ERROR, client_error_payload, client_error_response, safe_log
@@ -1192,6 +1193,11 @@ def create_user():
             all_roles = filter_assignable_roles(current_user, Role.query.order_by(Role.name).all())
             return render_template("admin/user_form.html", user=None, all_roles=all_roles)
 
+        if ClientRepository().is_portal_username_taken(username):
+            flash(_("This username belongs to a client portal. Choose another one."), "error")
+            all_roles = filter_assignable_roles(current_user, Role.query.order_by(Role.name).all())
+            return render_template("admin/user_form.html", user=None, all_roles=all_roles)
+
         # Get the Role object from the database
         role_obj = Role.query.filter_by(name=role_name).first()
         if not role_obj:
@@ -1298,6 +1304,16 @@ def edit_user(user_id):
         existing_user = User.query.filter_by(username=username).first()
         if existing_user and existing_user.id != user.id:
             flash(_("Username already exists"), "error")
+            return render_template(
+                "admin/user_form.html",
+                user=user,
+                clients=clients,
+                all_roles=all_roles,
+                assigned_client_ids=assigned_client_ids,
+            )
+
+        if username != user.username and ClientRepository().is_portal_username_taken(username):
+            flash(_("This username belongs to a client portal. Choose another one."), "error")
             return render_template(
                 "admin/user_form.html",
                 user=user,
@@ -1429,6 +1445,11 @@ def edit_user(user_id):
             flash(_('Password reset successfully for user "%(username)s"', username=username), "success")
         else:
             flash(_('User "%(username)s" updated successfully', username=username), "success")
+        portal_client = db.session.get(Client, user.client_id) if client_portal_enabled else None
+        if portal_client and not portal_client.portal_open:
+            flash(
+                _("The portal of %(name)s is closed. Open it on the client page.", name=portal_client.name), "warning"
+            )
         return redirect(url_for("admin.list_users"))
 
     return render_template(

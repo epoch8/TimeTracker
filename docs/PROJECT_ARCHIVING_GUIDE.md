@@ -269,7 +269,7 @@ Archive metadata is displayed on:
 - Unarchive the project
 - Edit project details (after unarchiving)
 - Delete the project (if no time entries)
-- Change client assignment
+- Change client assignment (only while the project has no time, costs, purchase orders, invoices, or comments or files shared with the client)
 
 ---
 

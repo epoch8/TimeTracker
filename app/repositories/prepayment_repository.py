@@ -29,7 +29,8 @@ class PrepaymentRepository(BaseRepository[Prepayment]):
     def balances(self, prepayment_ids: Iterable[int]) -> Dict[int, Decimal]:
         """What is left of each prepayment: received, less returned to the client, less paid for invoices.
 
-        The only place where it is calculated. A payment that was given back to the prepayment is not completed.
+        The only place where it is calculated, except the client's own page: there it is the sum of the rows shown.
+        A payment that was given back to the prepayment is not completed.
         """
         received = db.select(db.func.coalesce(db.func.sum(self.SIGNED_AMOUNT), 0)).where(
             PrepaymentReceipt.prepayment_id == Prepayment.id
@@ -78,6 +79,11 @@ class PrepaymentRepository(BaseRepository[Prepayment]):
         """Whether there is a prepayment with this ``client_id`` or ``project_id``."""
         return db.session.query(Prepayment.query.filter_by(**owner).exists()).scalar()
 
+    def has_receipts(self, client_id: int) -> bool:
+        """Whether any money is recorded for the prepayments of a client."""
+        rows = PrepaymentReceipt.query.join(Prepayment).filter(Prepayment.client_id == client_id)
+        return db.session.query(rows.exists()).scalar()
+
     def get_receipt(self, prepayment_id: int, receipt_id: int) -> Optional[PrepaymentReceipt]:
         """A receipt of this prepayment as it is saved now, or None."""
         query = PrepaymentReceipt.query.filter_by(prepayment_id=prepayment_id, id=receipt_id)
@@ -104,9 +110,18 @@ class PrepaymentRepository(BaseRepository[Prepayment]):
         query = Payment.query.filter(Payment.prepayment_id.in_(list(prepayment_ids)), Payment.status == "completed")
         return query.options(joinedload(Payment.invoice)).order_by(Payment.payment_date.desc(), Payment.id.desc()).all()
 
+    def drawn_amounts(self, invoice_ids: Iterable[int]) -> Dict[int, Decimal]:
+        """``Invoice.prepaid_amount`` of many invoices in one query, by id; only those with something paid so."""
+        rows = (
+            db.session.query(Payment.invoice_id, db.func.sum(Payment.amount))
+            .filter(Payment.invoice_id.in_(list(invoice_ids)), Payment.from_prepayment())
+            .group_by(Payment.invoice_id)
+        )
+        return {invoice_id: amount for invoice_id, amount in rows}
+
     def draws(self, invoice_id: int) -> List[Payment]:
         """What the invoice is paid from a prepayment now, the oldest first; without what was given back."""
-        query = Payment.query.filter_by(invoice_id=invoice_id, status="completed").filter(~Payment.client_money())
+        query = Payment.query.filter_by(invoice_id=invoice_id).filter(Payment.from_prepayment())
         return query.order_by(Payment.id).all()
 
     def later_paid_invoice(self, prepayment_id: int, invoice_id: int) -> Optional[Invoice]:

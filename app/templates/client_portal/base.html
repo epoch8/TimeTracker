@@ -52,7 +52,7 @@
 
         .client-portal-nav-item {
             position: relative;
-            padding: 0.625rem 1.25rem;
+            padding: 0.625rem;
             border-radius: 0.5rem;
             transition: all 0.2s ease;
             margin: 0 0.125rem;
@@ -231,18 +231,63 @@
                 overlay.addEventListener('click', closeMobileMenu);
             }
         });
+
+        // "More" opens on hover and focus (CSS). Escape closes it until the next hover, focus or click
+        document.addEventListener('DOMContentLoaded', function() {
+            const menu = document.getElementById('more-menu');
+            if (!menu) return;
+            const group = menu.parentElement;
+            const button = group.querySelector('button');
+            function setOpen(open) {
+                button.setAttribute('aria-expanded', String(open));
+                if (open) menu.classList.remove('hidden');
+            }
+            group.addEventListener('mouseenter', function() { setOpen(true); });
+            group.addEventListener('mouseleave', function() {
+                if (!group.contains(document.activeElement)) setOpen(false);
+            });
+            group.addEventListener('focusin', function(e) {
+                if (!group.contains(e.relatedTarget)) setOpen(true);
+            });
+            group.addEventListener('focusout', function(e) {
+                if (!group.contains(e.relatedTarget) && !group.matches(':hover')) setOpen(false);
+            });
+            button.addEventListener('click', function() { setOpen(true); });
+            document.addEventListener('keydown', function(e) {
+                if (e.key !== 'Escape' || button.getAttribute('aria-expanded') !== 'true') return;
+                if (group.contains(document.activeElement)) button.focus();
+                menu.classList.add('hidden');
+                setOpen(false);
+            });
+        });
     </script>
 </head>
 <body class="font-sans antialiased bg-background-light dark:bg-background-dark text-text-light dark:text-text-dark">
     {% set current_client = get_current_client() %}
-    {% set current_endpoint = request.endpoint or '' %}
+    {# Both menus. A closed section is not in them, and a page opened without a client has only the first item #}
+    {% set nav_items = [
+        ('dashboard', 'client_portal.dashboard', 'home', _('Dashboard'), 0),
+        ('projects', 'client_portal.projects', 'folder-open', _('Projects'), 0),
+        ('invoices', 'client_portal.invoices', 'file-invoice', _('Invoices'), 0),
+        ('time_entries', 'client_portal.time_entries', 'clock', _('Time Entries'), 0),
+        ('notifications', 'client_portal.notifications', 'bell', _('Notifications'), unread_notifications_count),
+        ('approvals', 'client_portal.time_entry_approvals', 'check-circle', _('Approvals'), pending_approvals_count),
+        ('messages', 'client_portal.portal_messages', 'comments', _('Messages'), 0),
+        ('issues', 'client_portal.issues', 'bug', _('Issues'), 0),
+        ('prepayment', 'client_portal.prepayment', 'wallet', _('Prepayment'), 0),
+        ('quotes', 'client_portal.quotes', 'file-signature', _('Quotes'), 0),
+        ('documents', 'client_portal.documents', 'file-alt', _('Documents'), 0),
+        ('reports', 'client_portal.reports', 'chart-bar', _('Reports'), 0),
+        ('activity', 'client_portal.activity_feed', 'history', _('Activity'), 0),
+    ] | selectattr(0, 'in', ['dashboard'] + portal_sections|list) | list %}
+    {% set nav_current = 'dashboard' if request.endpoint == 'client_portal.dashboard' else portal_section %}
 
     <!-- Enhanced header for client portal -->
     <header class="bg-card-light/95 dark:bg-card-dark/95 backdrop-blur-md border-b border-border-light dark:border-border-dark shadow-lg sticky top-0 z-30">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
             <div class="flex justify-between items-center h-16">
                 <!-- Logo and Client Name -->
-                <div class="flex items-center space-x-4">
+                <div class="flex items-center space-x-4 mr-6">
                     <a href="{{ url_for('client_portal.dashboard') }}" class="flex items-center space-x-2 hover:opacity-80 transition-opacity">
                         <img src="{{ url_for('static', filename='images/timetracker-logo-light.svg') }}" alt="Logo" class="h-8 w-8 dark:hidden">
                         <img src="{{ url_for('static', filename='images/timetracker-logo-dark.svg') }}" alt="Logo" class="h-8 w-8 hidden dark:block">
@@ -251,75 +296,53 @@
                     {% if current_client %}
                     <div class="hidden md:flex items-center space-x-2 pl-4 border-l border-border-light dark:border-border-dark">
                         <i class="fas fa-building text-text-muted-light dark:text-text-muted-dark"></i>
-                        <span class="text-sm font-medium text-text-light dark:text-text-dark">{{ current_client.name }}</span>
+                        <span class="text-sm font-medium text-text-light dark:text-text-dark xl:max-w-[7.5rem] truncate" title="{{ current_client.name }}">{{ current_client.name }}</span>
                     </div>
                     {% endif %}
                 </div>
 
                 <!-- Desktop Navigation -->
                 {% if current_client %}
-                <nav class="hidden lg:flex items-center space-x-0.5">
-                    <a href="{{ url_for('client_portal.dashboard') }}" class="client-portal-nav-item {% if current_endpoint == 'client_portal.dashboard' %}active{% endif %}">
-                        <i class="fas fa-home mr-2"></i>{{ _('Dashboard') }}
-                    </a>
-                    <a href="{{ url_for('client_portal.projects') }}" class="client-portal-nav-item {% if current_endpoint == 'client_portal.projects' %}active{% endif %}">
-                        <i class="fas fa-folder-open mr-2"></i>{{ _('Projects') }}
-                    </a>
-                    <a href="{{ url_for('client_portal.invoices') }}" class="client-portal-nav-item {% if current_endpoint == 'client_portal.invoices' or current_endpoint == 'client_portal.view_invoice' %}active{% endif %}">
-                        <i class="fas fa-file-invoice mr-2"></i>{{ _('Invoices') }}
-                    </a>
-                    <a href="{{ url_for('client_portal.time_entries') }}" class="client-portal-nav-item {% if current_endpoint == 'client_portal.time_entries' %}active{% endif %}">
-                        <i class="fas fa-clock mr-2"></i>{{ _('Time Entries') }}
-                    </a>
-                    <a href="{{ url_for('client_portal.time_entry_approvals') }}" class="client-portal-nav-item relative {% if current_endpoint == 'client_portal.time_entry_approvals' or current_endpoint == 'client_portal.view_approval' %}active{% endif %}">
-                        <i class="fas fa-check-circle mr-2"></i>{{ _('Approvals') }}
-                        {% if pending_approvals_count > 0 %}
-                        <span class="badge-count">{{ pending_approvals_count }}</span>
+                {# The first sections stand in the row, the others behind "More": any choice of sections fits the header #}
+                <div class="hidden xl:flex items-center">
+                <nav class="flex items-center space-x-0.5" aria-label="{{ _('Client Portal') }}">
+                    {% for section, endpoint, icon, label, count in nav_items[:5] %}
+                    <a href="{{ url_for(endpoint) }}" class="client-portal-nav-item relative {% if section == nav_current %}active{% endif %}">
+                        <i class="fas fa-{{ icon }} mr-2"></i>{{ label }}
+                        {% if count > 0 %}
+                        <span class="badge-count">{{ count }}</span>
                         {% endif %}
                     </a>
-                    {% if current_client.portal_issues_enabled %}
-                    <a href="{{ url_for('client_portal.issues') }}" class="client-portal-nav-item {% if current_endpoint in ['client_portal.issues', 'client_portal.new_issue', 'client_portal.view_issue'] %}active{% endif %}">
-                        <i class="fas fa-bug mr-2"></i>{{ _('Issues') }}
-                    </a>
-                    {% endif %}
-                    <a href="{{ url_for('client_portal.notifications') }}" class="client-portal-nav-item relative {% if current_endpoint == 'client_portal.notifications' %}active{% endif %}">
-                        <i class="fas fa-bell mr-2"></i>{{ _('Notifications') }}
-                        {% if unread_notifications_count > 0 %}
-                        <span class="badge-count">{{ unread_notifications_count }}</span>
-                        {% endif %}
-                    </a>
-                    <a href="{{ url_for('client_portal.portal_messages') }}" class="client-portal-nav-item {% if current_endpoint in ['client_portal.portal_messages', 'client_portal.portal_send_message'] %}active{% endif %}">
-                        <i class="fas fa-comments mr-2"></i>{{ _('Messages') }}
-                    </a>
+                    {% endfor %}
+                    {% if nav_items|length > 5 %}
+                    {% set more_count = nav_items[5:]|sum(attribute=4) %}
                     <div class="relative group">
-                        <button class="client-portal-nav-item">
+                        <button type="button" aria-haspopup="true" aria-expanded="false" aria-controls="more-menu" class="client-portal-nav-item relative {% if nav_current in nav_items[5:]|map('first')|list %}active{% endif %}">
                             <i class="fas fa-ellipsis-h mr-2"></i>{{ _('More') }}
                             <i class="fas fa-chevron-down ml-1 text-xs"></i>
+                            {% if more_count > 0 %}
+                            <span class="badge-count">{{ more_count }}</span>
+                            {% endif %}
                         </button>
-                        <div class="absolute right-0 mt-2 w-48 bg-card-light dark:bg-card-dark rounded-lg shadow-lg border border-border-light dark:border-border-dark opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-50">
+                        <div id="more-menu" class="absolute right-0 mt-2 w-48 bg-card-light dark:bg-card-dark rounded-lg shadow-lg border border-border-light dark:border-border-dark opacity-0 invisible group-hover:opacity-100 group-hover:visible group-focus-within:opacity-100 group-focus-within:visible transition-all duration-200 z-50">
                             <div class="py-1">
-                                <a href="{{ url_for('client_portal.quotes') }}" class="block px-4 py-2 text-sm text-text-light dark:text-text-dark hover:bg-background-light dark:hover:bg-background-dark {% if current_endpoint == 'client_portal.quotes' or current_endpoint == 'client_portal.view_quote' %}text-primary font-semibold{% endif %}">
-                                    <i class="fas fa-file-signature mr-2"></i>{{ _('Quotes') }}
+                                {% for section, endpoint, icon, label, count in nav_items[5:] %}
+                                <a href="{{ url_for(endpoint) }}" class="block px-4 py-2 text-sm hover:bg-background-light dark:hover:bg-background-dark {% if section == nav_current %}text-primary font-semibold{% else %}text-text-light dark:text-text-dark{% endif %}">
+                                    <i class="fas fa-{{ icon }} mr-2"></i>{{ label }}{% if count > 0 %} ({{ count }}){% endif %}
                                 </a>
-                                <a href="{{ url_for('client_portal.documents') }}" class="block px-4 py-2 text-sm text-text-light dark:text-text-dark hover:bg-background-light dark:hover:bg-background-dark {% if current_endpoint == 'client_portal.documents' %}text-primary font-semibold{% endif %}">
-                                    <i class="fas fa-file-alt mr-2"></i>{{ _('Documents') }}
-                                </a>
-                                <a href="{{ url_for('client_portal.reports') }}" class="block px-4 py-2 text-sm text-text-light dark:text-text-dark hover:bg-background-light dark:hover:bg-background-dark {% if current_endpoint == 'client_portal.reports' %}text-primary font-semibold{% endif %}">
-                                    <i class="fas fa-chart-bar mr-2"></i>{{ _('Reports') }}
-                                </a>
-                                <a href="{{ url_for('client_portal.activity_feed') }}" class="block px-4 py-2 text-sm text-text-light dark:text-text-dark hover:bg-background-light dark:hover:bg-background-dark {% if current_endpoint == 'client_portal.activity_feed' %}text-primary font-semibold{% endif %}">
-                                    <i class="fas fa-history mr-2"></i>{{ _('Activity') }}
-                                </a>
+                                {% endfor %}
                             </div>
                         </div>
                     </div>
-                    <a href="{{ url_for('client_portal.logout') }}" class="client-portal-nav-item text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 hover:text-red-700 dark:hover:text-red-300 ml-3">
+                    {% endif %}
+                </nav>
+                    <a href="{{ url_for('client_portal.logout') }}" class="client-portal-nav-item shrink-0 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 hover:text-red-700 dark:hover:text-red-300 ml-3">
                         <i class="fas fa-sign-out-alt mr-2"></i>{{ _('Logout') }}
                     </a>
-                </nav>
+                </div>
 
                 <!-- Mobile Menu Button -->
-                <button onclick="toggleMobileMenu()" class="lg:hidden p-2.5 rounded-lg hover:bg-background-light dark:hover:bg-background-dark transition-all duration-200 hover:scale-105 active:scale-95" aria-label="{{ _('Toggle menu') }}">
+                <button onclick="toggleMobileMenu()" class="xl:hidden p-2.5 rounded-lg hover:bg-background-light dark:hover:bg-background-dark transition-all duration-200 hover:scale-105 active:scale-95" aria-label="{{ _('Toggle menu') }}">
                     <i class="fas fa-bars text-xl text-text-light dark:text-text-dark"></i>
                 </button>
                 {% endif %}
@@ -350,51 +373,14 @@
             {% endif %}
         </div>
         <nav class="p-4 space-y-1">
-            <a href="{{ url_for('client_portal.dashboard') }}" onclick="closeMobileMenu()" class="flex items-center px-5 py-3.5 rounded-lg transition-all duration-200 {% if current_endpoint == 'client_portal.dashboard' %}bg-primary/15 text-primary font-semibold shadow-sm{% else %}text-text-light dark:text-text-dark hover:bg-background-light dark:hover:bg-background-dark hover:translate-x-1{% endif %}">
-                <i class="fas fa-home w-5 mr-3"></i>{{ _('Dashboard') }}
-            </a>
-            <a href="{{ url_for('client_portal.projects') }}" onclick="closeMobileMenu()" class="flex items-center px-5 py-3.5 rounded-lg transition-all duration-200 {% if current_endpoint == 'client_portal.projects' %}bg-primary/15 text-primary font-semibold shadow-sm{% else %}text-text-light dark:text-text-dark hover:bg-background-light dark:hover:bg-background-dark hover:translate-x-1{% endif %}">
-                <i class="fas fa-folder-open w-5 mr-3"></i>{{ _('Projects') }}
-            </a>
-            <a href="{{ url_for('client_portal.invoices') }}" onclick="closeMobileMenu()" class="flex items-center px-5 py-3.5 rounded-lg transition-all duration-200 {% if current_endpoint == 'client_portal.invoices' or current_endpoint == 'client_portal.view_invoice' %}bg-primary/15 text-primary font-semibold shadow-sm{% else %}text-text-light dark:text-text-dark hover:bg-background-light dark:hover:bg-background-dark hover:translate-x-1{% endif %}">
-                <i class="fas fa-file-invoice w-5 mr-3"></i>{{ _('Invoices') }}
-            </a>
-            <a href="{{ url_for('client_portal.time_entries') }}" onclick="closeMobileMenu()" class="flex items-center px-5 py-3.5 rounded-lg transition-all duration-200 {% if current_endpoint == 'client_portal.time_entries' %}bg-primary/15 text-primary font-semibold shadow-sm{% else %}text-text-light dark:text-text-dark hover:bg-background-light dark:hover:bg-background-dark hover:translate-x-1{% endif %}">
-                <i class="fas fa-clock w-5 mr-3"></i>{{ _('Time Entries') }}
-            </a>
-            <a href="{{ url_for('client_portal.time_entry_approvals') }}" onclick="closeMobileMenu()" class="flex items-center px-5 py-3.5 rounded-lg relative transition-all duration-200 {% if current_endpoint == 'client_portal.time_entry_approvals' or current_endpoint == 'client_portal.view_approval' %}bg-primary/15 text-primary font-semibold shadow-sm{% else %}text-text-light dark:text-text-dark hover:bg-background-light dark:hover:bg-background-dark hover:translate-x-1{% endif %}">
-                <i class="fas fa-check-circle w-5 mr-3"></i>{{ _('Approvals') }}
-                {% if pending_approvals_count > 0 %}
-                <span class="badge-count ml-auto">{{ pending_approvals_count }}</span>
+            {% for section, endpoint, icon, label, count in nav_items %}
+            <a href="{{ url_for(endpoint) }}" onclick="closeMobileMenu()" class="flex items-center px-5 py-3.5 rounded-lg relative transition-all duration-200 {% if section == nav_current %}bg-primary/15 text-primary font-semibold shadow-sm{% else %}text-text-light dark:text-text-dark hover:bg-background-light dark:hover:bg-background-dark hover:translate-x-1{% endif %}">
+                <i class="fas fa-{{ icon }} w-5 mr-3"></i>{{ label }}
+                {% if count > 0 %}
+                <span class="badge-count ml-auto">{{ count }}</span>
                 {% endif %}
             </a>
-            {% if current_client and current_client.portal_issues_enabled %}
-            <a href="{{ url_for('client_portal.issues') }}" onclick="closeMobileMenu()" class="flex items-center px-5 py-3.5 rounded-lg transition-all duration-200 {% if current_endpoint in ['client_portal.issues', 'client_portal.new_issue', 'client_portal.view_issue'] %}bg-primary/15 text-primary font-semibold shadow-sm{% else %}text-text-light dark:text-text-dark hover:bg-background-light dark:hover:bg-background-dark hover:translate-x-1{% endif %}">
-                <i class="fas fa-bug w-5 mr-3"></i>{{ _('Issues') }}
-            </a>
-            {% endif %}
-            <a href="{{ url_for('client_portal.notifications') }}" onclick="closeMobileMenu()" class="flex items-center px-5 py-3.5 rounded-lg relative transition-all duration-200 {% if current_endpoint == 'client_portal.notifications' %}bg-primary/15 text-primary font-semibold shadow-sm{% else %}text-text-light dark:text-text-dark hover:bg-background-light dark:hover:bg-background-dark hover:translate-x-1{% endif %}">
-                <i class="fas fa-bell w-5 mr-3"></i>{{ _('Notifications') }}
-                {% if unread_notifications_count > 0 %}
-                <span class="badge-count ml-auto">{{ unread_notifications_count }}</span>
-                {% endif %}
-            </a>
-            <a href="{{ url_for('client_portal.portal_messages') }}" onclick="closeMobileMenu()" class="flex items-center px-5 py-3.5 rounded-lg transition-all duration-200 {% if current_endpoint in ['client_portal.portal_messages', 'client_portal.portal_send_message'] %}bg-primary/15 text-primary font-semibold shadow-sm{% else %}text-text-light dark:text-text-dark hover:bg-background-light dark:hover:bg-background-dark hover:translate-x-1{% endif %}">
-                <i class="fas fa-comments w-5 mr-3"></i>{{ _('Messages') }}
-            </a>
-            <div class="border-t border-border-light dark:border-border-dark my-3"></div>
-            <a href="{{ url_for('client_portal.quotes') }}" onclick="closeMobileMenu()" class="flex items-center px-5 py-3.5 rounded-lg text-text-light dark:text-text-dark hover:bg-background-light dark:hover:bg-background-dark transition-all duration-200 hover:translate-x-1">
-                <i class="fas fa-file-signature w-5 mr-3"></i>{{ _('Quotes') }}
-            </a>
-            <a href="{{ url_for('client_portal.documents') }}" onclick="closeMobileMenu()" class="flex items-center px-5 py-3.5 rounded-lg text-text-light dark:text-text-dark hover:bg-background-light dark:hover:bg-background-dark transition-all duration-200 hover:translate-x-1">
-                <i class="fas fa-file-alt w-5 mr-3"></i>{{ _('Documents') }}
-            </a>
-            <a href="{{ url_for('client_portal.reports') }}" onclick="closeMobileMenu()" class="flex items-center px-5 py-3.5 rounded-lg text-text-light dark:text-text-dark hover:bg-background-light dark:hover:bg-background-dark transition-all duration-200 hover:translate-x-1">
-                <i class="fas fa-chart-bar w-5 mr-3"></i>{{ _('Reports') }}
-            </a>
-            <a href="{{ url_for('client_portal.activity_feed') }}" onclick="closeMobileMenu()" class="flex items-center px-5 py-3.5 rounded-lg text-text-light dark:text-text-dark hover:bg-background-light dark:hover:bg-background-dark transition-all duration-200 hover:translate-x-1">
-                <i class="fas fa-history w-5 mr-3"></i>{{ _('Activity') }}
-            </a>
+            {% endfor %}
             <div class="border-t border-border-light dark:border-border-dark my-3"></div>
             <a href="{{ url_for('client_portal.logout') }}" onclick="closeMobileMenu()" class="flex items-center px-5 py-3.5 rounded-lg text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-all duration-200 hover:translate-x-1">
                 <i class="fas fa-sign-out-alt w-5 mr-3"></i>{{ _('Logout') }}

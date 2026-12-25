@@ -5,6 +5,7 @@ invoices, and time entries. Uses separate authentication from regular users.
 """
 
 from datetime import date, datetime, timedelta
+from urllib.parse import urljoin
 
 from flask import (
     Blueprint,
@@ -22,7 +23,6 @@ from flask import (
     url_for,
 )
 from flask_babel import gettext as _
-from sqlalchemy.exc import SQLAlchemyError
 
 from app import db
 from app.models import (
@@ -41,24 +41,45 @@ from app.models import (
     User,
 )
 from app.models.client_time_approval import ClientTimeApproval
+from app.routes.auth import client_sso_sign_out_url
 from app.services.checkout_service import CheckoutService
 from app.services.client_approval_service import ClientApprovalService
 from app.services.client_notification_service import ClientNotificationService
+from app.services.client_prepayment_service import ClientPrepaymentService
+from app.services.client_report_service import build_report_data, summarize_invoices
+from app.services.client_time_service import ROWS_PER_PAGE, ClientTimeService
+from app.services.client_visibility import (
+    PORTAL_ROUTES,
+    portal_sections,
+    time_view,
+    visible_invoices,
+    visible_invoices_by_payment,
+    visible_projects,
+)
+from app.services.currency_service import CurrencyService
 from app.services.payment_gateway_service import PaymentGatewayService
+from app.utils.auth_method import client_passwords_allowed, client_sso_enabled
 from app.utils.backup import is_database_restore_in_progress
+from app.utils.client_portal_session import (
+    end_portal_sign_in,
+    refuse_portal_access,
+    resolve_portal_access,
+    start_native_portal_session,
+)
 from app.utils.db import safe_commit
-from app.utils.invoice_currency import sum_by_currency
-from app.utils.safe_redirect import safe_redirect, safe_redirect_target
+from app.utils.safe_redirect import is_safe_next_url, safe_redirect, safe_redirect_target
+from app.utils.timezone import now_in_app_timezone
 
 client_portal_bp = Blueprint("client_portal", __name__)
 
-
-def _display_currency(invoices):
-    """Resolve a display currency code from invoice data."""
-    for invoice in invoices or []:
-        if getattr(invoice, "currency_code", None):
-            return invoice.currency_code
-    return "EUR"
+# A widget of the dashboard is shown while any of its sections is open
+WIDGET_SECTIONS = {
+    "stats": {"projects", "time_entries", "invoices"},
+    "pending_actions": {"approvals", "notifications"},
+    "projects": {"projects"},
+    "invoices": {"invoices"},
+    "time_entries": {"time_entries"},
+}
 
 
 def _resolve_portal_contact(client):
@@ -91,6 +112,29 @@ def _resolve_portal_contact(client):
     return contact
 
 
+@client_portal_bp.after_request
+def keep_out_of_caches(response):
+    """Neither a shared cache nor the Back button shows the records of a client after the sign-in has ended."""
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@client_portal_bp.before_app_request
+def refuse_closed_section():
+    """A closed section answers as if it did not exist, whatever the request; so does a page missing in the map."""
+    endpoint = request.endpoint or ""
+    if not endpoint.startswith("client_portal.") and not request.path.startswith("/client-portal"):
+        return
+    if request.url_rule is not None and endpoint not in PORTAL_ROUTES:
+        abort(404)
+    section = PORTAL_ROUTES.get(endpoint)
+    if section is None:
+        return
+    client = resolve_portal_access().client  # without one the page asks to sign in
+    if client is not None and section not in portal_sections(client):
+        abort(404)
+
+
 # Custom error handlers for client portal
 @client_portal_bp.errorhandler(403)
 def handle_forbidden(error):
@@ -102,14 +146,14 @@ def handle_forbidden(error):
         # User is logged in but accessing client portal - redirect to login
         # This clears their session and lets them log in as client portal user
         flash(_("Please log in to access the client portal."), "error")
-        return redirect(url_for("client_portal.login", next=request.url))
+        return redirect(_login_address())
 
     current_client = get_current_client()
 
     # If not authenticated, redirect to login instead of showing error
     if not current_client:
         flash(_("Please log in to access the client portal."), "error")
-        return redirect(url_for("client_portal.login", next=request.url))
+        return redirect(_login_address())
 
     # User is authenticated but doesn't have access - show error page
     return (
@@ -176,29 +220,20 @@ def handle_internal_error(error):
 
 def get_current_client():
     """Get the currently logged-in client from session (either Client or User portal access)"""
-    from flask import has_app_context
+    from flask import has_app_context, has_request_context
 
     if has_app_context() and is_database_restore_in_progress(current_app._get_current_object()):
         return None
+    if not has_request_context():
+        return None  # e.g. an email of a scheduled job, which may have changes of its own to save
 
     try:
-        client_id = session.get("client_portal_id")
-        if client_id:
-            return Client.query.get(client_id)
-
-        user_id = session.get("_user_id")
-        if user_id:
-            user = User.query.get(user_id)
-            if user and user.is_active and user.is_client_portal_user and user.client and user.client.is_active:
-                return user.client
-    except SQLAlchemyError:
-        try:
-            db.session.rollback()
-        except Exception:
-            pass
+        return resolve_portal_access().client
+    except Exception:
+        # Error pages ask too: they open without a client
+        current_app.logger.exception("Could not check access to the client portal")
+        db.session.rollback()
         return None
-
-    return None
 
 
 # Make get_current_client available to templates
@@ -208,8 +243,9 @@ def inject_get_current_client():
     client = get_current_client()
     pending_approvals_count = 0
     unread_notifications_count = 0
+    opened = portal_sections(client) if client else frozenset()
 
-    if client:
+    if "approvals" in opened:
         try:
             # Get pending approvals count with error handling
             approval_service = ClientApprovalService()
@@ -219,6 +255,7 @@ def inject_get_current_client():
             current_app.logger.error(f"Error getting pending approvals count: {e}", exc_info=True)
             pending_approvals_count = 0
 
+    if "notifications" in opened:
         try:
             # Get unread notifications count with error handling
             notification_service = ClientNotificationService()
@@ -227,10 +264,22 @@ def inject_get_current_client():
             current_app.logger.error(f"Error getting unread notifications count: {e}", exc_info=True)
             unread_notifications_count = 0
 
+    if "prepayment" in opened:
+        try:
+            has_prepayment = ClientPrepaymentService(client).has_statement()
+        except Exception as e:
+            current_app.logger.error(f"Error checking for a prepayment: {e}", exc_info=True)
+            has_prepayment = False
+        if not has_prepayment:  # open for the client, but there is nothing to show
+            opened -= {"prepayment"}
+
     return dict(
         get_current_client=get_current_client,
         pending_approvals_count=pending_approvals_count,
         unread_notifications_count=unread_notifications_count,
+        portal_sections=opened,
+        portal_time_view=time_view(client) if client else None,
+        portal_section=PORTAL_ROUTES.get(request.endpoint) if client else None,
     )
 
 
@@ -242,123 +291,24 @@ def check_client_portal_access():
         Response: A redirect response if authentication is needed
         None: If 403 is raised (abort is called)
     """
-    # Custom domain: prefer g.portal_client set by before_request (white-label host)
-    domain_client = getattr(g, "portal_client", None) or getattr(g, "portal_domain_client", None)
-    if domain_client is None:
-        try:
-            from app.utils.portal_domain import resolve_portal_client_for_host
-
-            domain_client = resolve_portal_client_for_host()
-            if domain_client is not None:
-                g.portal_client = domain_client
-                g.portal_domain_client = domain_client
-        except Exception:
-            domain_client = None
-
-    if domain_client is not None:
-        session_client_id = session.get("client_portal_id")
-        if session_client_id and int(session_client_id) == domain_client.id:
-            return domain_client
-        g.portal_domain_client = domain_client
-
-    # Check for Client portal authentication
-    client_id = session.get("client_portal_id")
-    if client_id:
-        client = Client.query.get(client_id)
-        if not client:
-            flash(_("Please log in to access the client portal."), "error")
-            return redirect(url_for("client_portal.login", next=request.url))
-
-        if not client.has_portal_access:
-            flash(_("Client portal access is not enabled for your account."), "error")
-            session.pop("client_portal_id", None)  # Clear invalid session
-            return redirect(url_for("client_portal.login"))
-
-        if not client.is_active:
-            flash(_("Your client account is inactive."), "error")
-            session.pop("client_portal_id", None)  # Clear invalid session
-            return redirect(url_for("client_portal.login"))
-
-        return client
-
-    # Check for User portal authentication
-    user_id = session.get("_user_id")
-    if user_id:
-        try:
-            # Convert to int if it's a string (session stores it as string)
-            if isinstance(user_id, str):
-                user_id = int(user_id)
-            # Query with options to ensure we get fresh data and load relationships
-            from sqlalchemy.orm import joinedload
-
-            user = User.query.options(joinedload(User.client)).get(user_id)
-        except (ValueError, TypeError):
-            # Invalid user_id format
-            flash(_("Please log in to access the client portal."), "error")
-            return redirect(url_for("client_portal.login", next=request.url))
-        except Exception:
-            # If there's a session error, try to rollback and retry
-            try:
-                db.session.rollback()
-                user = User.query.options(joinedload(User.client)).get(user_id)
-            except Exception:
-                db.session.rollback()
-                flash(_("Please log in to access the client portal."), "error")
-                return redirect(url_for("client_portal.login", next=request.url))
-
-        if not user:
-            flash(_("Please log in to access the client portal."), "error")
-            return redirect(url_for("client_portal.login", next=request.url))
-
-        # Check portal access directly to ensure we have the latest values
-        if not (user.client_portal_enabled and user.client_id is not None):
-            # User is logged in but doesn't have portal access - return 403
-            abort(403)
-
-        if not user.is_active:
-            abort(403)
-
-        # Ensure client relationship is loaded - query directly if not loaded
-        if not user.client and user.client_id:
-            # Query the client directly if relationship not loaded
-            client = Client.query.get(user.client_id)
-            if not client or not client.is_active:
-                abort(403)
-            return client
-
-        if not user.client:
-            abort(403)
-
-        if not user.client.is_active:
-            abort(403)
-
-        return user.client
-
-    # No authentication at all - redirect to login
+    access = resolve_portal_access()
+    if access.client is not None:
+        return access.client
+    if access.is_closed or access.is_ended:
+        return refuse_portal_access(access)
+    if session.get("_user_id"):
+        abort(403)
     flash(_("Please log in to access the client portal."), "error")
-    return redirect(url_for("client_portal.login", next=request.url))
+    return redirect(_login_address())
 
 
-def get_portal_data(client):
-    """Get portal data for a client, handling both Client and User authentication"""
-    # Check if this is a User accessing via client portal
-    user_id = session.get("_user_id")
-    if user_id:
-        try:
-            # Convert to int if it's a string
-            if isinstance(user_id, str):
-                user_id = int(user_id)
-            db.session.rollback()
-            user = User.query.get(user_id)
-            if user and user.is_client_portal_user and user.client_id == client.id:
-                # Use User's get_client_portal_data method
-                return user.get_client_portal_data()
-        except Exception:
-            db.session.rollback()
-            # Fall through to Client method
-
-    # Otherwise use Client's get_portal_data method
-    return client.get_portal_data()
+def _get_visible_invoice_or_404(client_id: int, invoice_id: int) -> Invoice:
+    """The invoice, or the same 404 whether it is missing, hidden or another client's."""
+    invoice = visible_invoices(client_id).filter(Invoice.id == invoice_id).first()
+    if invoice is None:
+        flash(_("Invoice not found."), "error")
+        abort(404)
+    return invoice
 
 
 def get_dashboard_preferences(client_id, user_id=None):
@@ -384,6 +334,38 @@ def get_effective_widget_layout(client_id, user_id=None):
     return list(DEFAULT_WIDGET_ORDER), list(DEFAULT_WIDGET_ORDER)
 
 
+def _login_address() -> str:
+    """The login page, which leads back to the page asked for. It accepts a path and refuses a full address."""
+    # A form can't be opened again: with its full address the sign-in leads to the dashboard
+    page = request.full_path.rstrip("?") if request.method == "GET" else request.url
+    return url_for("client_portal.login", next=page)
+
+
+def _login_page(domain_client, username):
+    """The login page, with the ways to sign in that this installation offers to clients"""
+    sso_url = None
+    if client_sso_enabled():
+        # The provider returns to one address, so the sign-in starts there, also from a client's own domain
+        next_page = request.values.get("next")
+        if not is_safe_next_url(next_page, allowed_prefixes=("/client-portal",)):
+            next_page = None
+        sso_path = url_for("auth.login_oidc", next=next_page)
+        sso_url = urljoin(current_app.config.get("OIDC_REDIRECT_URI") or "", sso_path)
+    return render_template(
+        "client_portal/login.html",
+        portal_client=domain_client,
+        prefill_username=username,
+        sso_url=sso_url,
+        passwords_allowed=client_passwords_allowed(),
+    )
+
+
+def _refuse_password():
+    """The answer to a password, or a link to set one, where clients only use single sign-on"""
+    flash(_("Use single sign-on to sign in."), "error")
+    return redirect(url_for("client_portal.login"))
+
+
 @client_portal_bp.route("/client-portal/login", methods=["GET", "POST"])
 def login():
     """Client portal login page"""
@@ -393,52 +375,33 @@ def login():
         # If already logged in, redirect to dashboard
         if get_current_client():
             return redirect(url_for("client_portal.dashboard"))
-        return render_template(
-            "client_portal/login.html",
-            portal_client=domain_client,
-            prefill_username=domain_client.portal_username if domain_client else "",
-        )
+        return _login_page(domain_client, domain_client.portal_username if domain_client else "")
 
     # POST - handle login
+    if not client_passwords_allowed():
+        return _refuse_password()
     username = request.form.get("username", "").strip()
     password = request.form.get("password", "")
 
     if not username or not password:
         flash(_("Username and password are required."), "error")
-        return render_template(
-            "client_portal/login.html",
-            portal_client=domain_client,
-            prefill_username=username or (domain_client.portal_username if domain_client else ""),
-        )
+        return _login_page(domain_client, username or (domain_client.portal_username if domain_client else ""))
 
     # Authenticate client
     client = Client.authenticate_portal(username, password)
 
     if not client:
         flash(_("Invalid username or password."), "error")
-        return render_template(
-            "client_portal/login.html",
-            portal_client=domain_client,
-            prefill_username=username,
-        )
+        # Said to everybody: the form can't know who asks, and must not tell which logins are closed
+        flash(_("If your access was closed, contact your manager."), "info")
+        return _login_page(domain_client, username)
 
     # On a white-label host, only allow the mapped client to sign in
     if domain_client is not None and client.id != domain_client.id:
         flash(_("This portal is reserved for %(name)s.", name=domain_client.name), "error")
-        return render_template(
-            "client_portal/login.html",
-            portal_client=domain_client,
-            prefill_username=domain_client.portal_username or "",
-        )
+        return _login_page(domain_client, domain_client.portal_username or "")
 
-    # Log in the client
-    from flask_login import logout_user
-
-    logout_user()
-    session.pop("_user_id", None)
-    session.pop("user_id", None)
-    session["client_portal_id"] = client.id
-    session.permanent = True
+    start_native_portal_session(client)
 
     flash(_("Welcome, %(client_name)s!", client_name=client.name), "success")
 
@@ -454,12 +417,10 @@ def login():
 @client_portal_bp.route("/client-portal/logout")
 def logout():
     """Client portal logout"""
-    from flask_login import logout_user
-
-    session.pop("client_portal_id", None)
-    session.pop("_user_id", None)
-    session.pop("user_id", None)
-    logout_user()
+    provider_url = client_sso_sign_out_url()
+    end_portal_sign_in()
+    if provider_url:
+        return redirect(provider_url)
     flash(_("You have been logged out."), "info")
     return redirect(url_for("client_portal.login"))
 
@@ -467,6 +428,9 @@ def logout():
 @client_portal_bp.route("/client-portal/set-password", methods=["GET", "POST"])
 def set_password():
     """Set or reset password using token from email"""
+    if not client_passwords_allowed():
+        return _refuse_password()
+
     token = request.args.get("token")
 
     if not token:
@@ -474,7 +438,7 @@ def set_password():
         return redirect(url_for("client_portal.login"))
 
     # Find client by token
-    client = Client.find_by_password_token(token)
+    client = Client.find_by_password_token(token, for_update=request.method == "POST")
 
     if not client:
         flash(_("Invalid or expired password setup token. Please request a new one."), "error")
@@ -499,7 +463,6 @@ def set_password():
 
         # Set password
         client.set_portal_password(password)
-        client.clear_password_setup_token()
 
         if not safe_commit("client_set_password", {"client_id": client.id}):
             flash(_("Could not set password due to a database error."), "error")
@@ -528,75 +491,42 @@ def dashboard():
     if not isinstance(result, Client):  # It's a redirect response
         return result
     client = result
-    portal_data = get_portal_data(client)
-
-    if not portal_data:
-        flash(_("Unable to load client portal data."), "error")
-        return redirect(url_for("client_portal.login"))
-
-    # Calculate statistics
-    total_projects = len(portal_data["projects"])
-    total_invoices = len(portal_data["invoices"])
-    total_time_entries = len(portal_data["time_entries"])
-
-    # Calculate total hours
-    total_hours = sum(entry.duration_hours for entry in portal_data["time_entries"])
-
-    # Outstanding amount per currency: amounts in different currencies are never added together
-    unpaid_by_currency = sum_by_currency(
-        portal_data["invoices"],
-        {"unpaid": lambda inv: 0 if inv.is_settled else inv.outstanding_amount},
-    )
+    opened = portal_sections(client)
+    hours = ClientTimeService(client)
+    projects = visible_projects(client)
+    invoices = visible_invoices_by_payment(client.id).all() if "invoices" in opened else []
+    invoice_summary = summarize_invoices(invoices)
+    total_time_entries, total_hours = hours.totals()
+    thirty_days_ago = now_in_app_timezone().date() - timedelta(days=30)
+    # Only what is owed: a currency that is paid in full is not named
+    unpaid_by_currency = {code: row for code, row in invoice_summary["by_currency"].items() if row["unpaid"]}
+    display_currency = invoice_summary["currency"]
     if len(unpaid_by_currency) == 1:
         display_currency = next(iter(unpaid_by_currency))
-    else:
-        display_currency = _display_currency(portal_data["invoices"])
-
-    # Get recent activity (last 30 days)
-    thirty_days_ago = datetime.utcnow() - timedelta(days=30)
-    recent_time_entries = [entry for entry in portal_data["time_entries"] if entry.start_time >= thirty_days_ago]
-
-    # Group time entries by project
-    project_hours = {}
-    for entry in portal_data["time_entries"]:
-        if not entry.project:
-            continue
-        project_id = entry.project.id
-        if project_id not in project_hours:
-            project_hours[project_id] = {"project": entry.project, "hours": 0.0}
-        project_hours[project_id]["hours"] += entry.duration_hours
-
-    # Get pending approvals count
-    approval_service = ClientApprovalService()
-    pending_approvals = approval_service.get_pending_approvals_for_client(client.id)
-    pending_approvals_count = len(pending_approvals)
-
-    # Get unread notifications count
-    notification_service = ClientNotificationService()
-    unread_notifications_count = notification_service.get_unread_count(client.id)
+    elif not display_currency and invoices:
+        display_currency = invoices[0].currency_code
 
     # Dashboard widget layout (customizable)
     user_id = session.get("_user_id")
     widget_ids, widget_order = get_effective_widget_layout(client.id, user_id)
+    open_widgets = [name for name in DEFAULT_WIDGET_ORDER if WIDGET_SECTIONS[name] & opened]
 
     return render_template(
         "client_portal/dashboard.html",
         client=client,
-        projects=portal_data["projects"],
-        invoices=portal_data["invoices"],
-        time_entries=portal_data["time_entries"],
-        total_projects=total_projects,
-        total_invoices=total_invoices,
+        projects=projects,
+        invoices=invoices,
+        prepaid_amounts=ClientPrepaymentService(client).prepaid_amounts(invoices[:5]),  # as many as the widget lists
+        total_projects=len(projects),
+        total_invoices=len(invoices),
         total_time_entries=total_time_entries,
-        total_hours=round(total_hours, 2),
+        total_hours=total_hours,
         unpaid_by_currency=unpaid_by_currency,
-        recent_time_entries=recent_time_entries,
-        project_hours=list(project_hours.values()),
-        pending_approvals_count=pending_approvals_count,
-        unread_notifications_count=unread_notifications_count,
-        widget_ids=widget_ids,
-        widget_order=widget_order,
         display_currency=display_currency,
+        recent_time_entries=hours.rows(10, date_from=thirty_days_ago),
+        widget_ids=widget_ids,
+        widget_order=[name for name in widget_order if name in widget_ids and name in open_widgets],
+        open_widgets=open_widgets,
     )
 
 
@@ -666,23 +596,19 @@ def projects():
     if not isinstance(result, Client):
         return result
     client = result
-    portal_data = get_portal_data(client)
-
-    if not portal_data:
-        flash(_("Unable to load client portal data."), "error")
-        return redirect(url_for("client_portal.dashboard"))
+    hours = {row["project_id"]: row for row in ClientTimeService(client).by_project()}
 
     # Calculate hours per project
     project_stats = []
-    for project in portal_data["projects"]:
-        project_entries = [entry for entry in portal_data["time_entries"] if entry.project_id == project.id]
-        total_hours = sum(entry.duration_hours for entry in project_entries)
+    for project in visible_projects(client):
+        row = hours.get(project.id, {"hours": 0.0, "entries": 0})
+        project_stats.append({"project": project, "total_hours": row["hours"], "entry_count": row["entries"]})
 
-        project_stats.append(
-            {"project": project, "total_hours": round(total_hours, 2), "entry_count": len(project_entries)}
-        )
-
-    return render_template("client_portal/projects.html", client=client, project_stats=project_stats)
+    return render_template(
+        "client_portal/projects.html",
+        client=client,
+        project_stats=project_stats,
+    )
 
 
 @client_portal_bp.route("/client-portal/invoices")
@@ -692,25 +618,19 @@ def invoices():
     if not isinstance(result, Client):
         return result
     client = result
-    portal_data = get_portal_data(client)
-
-    if not portal_data:
-        flash(_("Unable to load client portal data."), "error")
-        return redirect(url_for("client_portal.dashboard"))
 
     # Filter invoices by status if requested
     status_filter = request.args.get("status", "all")
-    filtered_invoices = portal_data["invoices"]
-
-    if status_filter == "paid":
-        filtered_invoices = [inv for inv in filtered_invoices if inv.is_settled]
-    elif status_filter == "unpaid":
-        filtered_invoices = [inv for inv in filtered_invoices if inv.payment_status in ["unpaid", "partially_paid"]]
-    elif status_filter == "overdue":
-        filtered_invoices = [inv for inv in filtered_invoices if inv.is_overdue]
-
+    page = visible_invoices_by_payment(client.id, status_filter).paginate(
+        page=request.args.get("page", 1, type=int), per_page=ROWS_PER_PAGE, error_out=False
+    )
     return render_template(
-        "client_portal/invoices.html", client=client, invoices=filtered_invoices, status_filter=status_filter
+        "client_portal/invoices.html",
+        client=client,
+        invoices=page.items,
+        pagination=page,
+        status_filter=status_filter,
+        prepaid_amounts=ClientPrepaymentService(client).prepaid_amounts(page.items),
     )
 
 
@@ -722,13 +642,25 @@ def view_invoice(invoice_id):
         return result
     client = result
 
-    # Verify invoice belongs to this client
-    invoice = Invoice.query.get_or_404(invoice_id)
-    if invoice.client_id != client.id:
-        flash(_("Invoice not found."), "error")
-        abort(404)
+    invoice = _get_visible_invoice_or_404(client.id, invoice_id)
 
     return render_template("client_portal/invoice_detail.html", client=client, invoice=invoice)
+
+
+@client_portal_bp.route("/client-portal/prepayment")
+def prepayment():
+    """What the client paid in advance, the invoices paid from it, and what is left"""
+    result = check_client_portal_access()
+    if not isinstance(result, Client):
+        return result
+    client = result
+
+    statements = ClientPrepaymentService(client).statements()
+    if not statements:
+        abort(404)
+    return render_template(
+        "client_portal/prepayment.html", client=client, statements=statements, today=CurrencyService.today()
+    )
 
 
 @client_portal_bp.route("/client-portal/quotes")
@@ -771,42 +703,27 @@ def time_entries():
     if not isinstance(result, Client):
         return result
     client = result
-    portal_data = get_portal_data(client)
+    hours = ClientTimeService(client)
 
-    if not portal_data:
-        flash(_("Unable to load client portal data."), "error")
-        return redirect(url_for("client_portal.dashboard"))
-
-    # Filter by project if requested
+    # Filter by project and date range if requested; a date that is not one is ignored
     project_id = request.args.get("project_id", type=int)
-    filtered_entries = portal_data["time_entries"]
-
-    if project_id:
-        filtered_entries = [entry for entry in filtered_entries if entry.project_id == project_id]
-
-    # Filter by date range if requested
-    date_from = request.args.get("date_from")
-    date_to = request.args.get("date_to")
-
-    if date_from:
-        try:
-            date_from_dt = datetime.strptime(date_from, "%Y-%m-%d")
-            filtered_entries = [entry for entry in filtered_entries if entry.start_time.date() >= date_from_dt.date()]
-        except ValueError:
-            pass
-
-    if date_to:
-        try:
-            date_to_dt = datetime.strptime(date_to, "%Y-%m-%d")
-            filtered_entries = [entry for entry in filtered_entries if entry.start_time.date() <= date_to_dt.date()]
-        except ValueError:
-            pass
+    date_from, date_to = hours.period(
+        request.args.get("date_from", type=date.fromisoformat), request.args.get("date_to", type=date.fromisoformat)
+    )
+    filters = {"project_id": project_id, "date_from": date_from, "date_to": date_to}
+    page = hours.page(request.args.get("page", 1, type=int), **filters)
+    total_entries, total_hours = hours.totals(**filters)
+    projects = {row["project_id"]: row["name"] for row in hours.by_project() if row["project_id"]}
+    projects.update({project.id: project.name for project in visible_projects(client)})
 
     return render_template(
         "client_portal/time_entries.html",
         client=client,
-        projects=portal_data["projects"],
-        time_entries=filtered_entries,
+        projects=sorted(projects.items(), key=lambda project: project[1].lower()),
+        time_entries=page.items,
+        pagination=page,
+        total_entries=total_entries,
+        total_hours=total_hours,
         selected_project_id=project_id,
         date_from=date_from,
         date_to=date_to,
@@ -821,11 +738,6 @@ def issues():
         return result
     client = result
 
-    # Check if issue reporting is enabled
-    if not client.portal_issues_enabled:
-        flash(_("Issue reporting is not available."), "error")
-        return redirect(url_for("client_portal.dashboard"))
-
     # Get all issues for this client
     issues_list = Issue.get_issues_by_client(client.id)
 
@@ -834,16 +746,11 @@ def issues():
     if status_filter != "all":
         issues_list = [issue for issue in issues_list if issue.status == status_filter]
 
-    # Get projects for filter dropdown
-    portal_data = get_portal_data(client)
-    projects = portal_data["projects"] if portal_data else []
-
     return render_template(
         "client_portal/issues.html",
         client=client,
         issues=issues_list,
         status_filter=status_filter,
-        projects=projects,
     )
 
 
@@ -855,14 +762,8 @@ def new_issue():
         return result
     client = result
 
-    # Check if issue reporting is enabled
-    if not client.portal_issues_enabled:
-        flash(_("Issue reporting is not available."), "error")
-        return redirect(url_for("client_portal.dashboard"))
-
     # Get projects for dropdown
-    portal_data = get_portal_data(client)
-    projects = portal_data["projects"] if portal_data else []
+    projects = visible_projects(client)
 
     if request.method == "POST":
         title = request.form.get("title", "").strip()
@@ -946,11 +847,6 @@ def view_issue(issue_id):
     if not isinstance(result, Client):
         return result
     client = result
-
-    # Check if issue reporting is enabled
-    if not client.portal_issues_enabled:
-        flash(_("Issue reporting is not available."), "error")
-        return redirect(url_for("client_portal.dashboard"))
 
     # Verify issue belongs to this client
     issue = Issue.query.get_or_404(issue_id)
@@ -1270,10 +1166,7 @@ def pay_invoice(invoice_id):
         return result
     client = result
 
-    invoice = Invoice.query.get_or_404(invoice_id)
-    if invoice.client_id != client.id:
-        flash(_("Invoice not found."), "error")
-        abort(404)
+    invoice = _get_visible_invoice_or_404(client.id, invoice_id)
 
     # Check if invoice is already paid
     if invoice.is_settled:
@@ -1299,10 +1192,7 @@ def checkout_invoice(invoice_id):
         return result
     client = result
 
-    invoice = Invoice.query.get_or_404(invoice_id)
-    if invoice.client_id != client.id:
-        flash(_("Invoice not found."), "error")
-        abort(404)
+    invoice = _get_visible_invoice_or_404(client.id, invoice_id)
 
     if invoice.is_settled:
         flash(_("This invoice is already paid."), "info")
@@ -1337,9 +1227,7 @@ def payment_success():
         flash(_("Invalid payment return."), "error")
         return redirect(url_for("client_portal.invoices"))
 
-    invoice = Invoice.query.get_or_404(invoice_id)
-    if invoice.client_id != result.id:
-        abort(404)
+    invoice = _get_visible_invoice_or_404(result.id, invoice_id)
 
     checkout = CheckoutService()
     gateway = checkout.get_checkout_gateway()
@@ -1369,10 +1257,7 @@ def invoice_pdf(invoice_id):
         return result
     client = result
 
-    invoice = Invoice.query.get_or_404(invoice_id)
-    if invoice.client_id != client.id:
-        flash(_("Invoice not found."), "error")
-        abort(404)
+    invoice = _get_visible_invoice_or_404(client.id, invoice_id)
 
     import io
 
@@ -1662,12 +1547,12 @@ def reports():
         return result
     client = result
 
-    portal_data = get_portal_data(client)
-    if not portal_data:
-        flash(_("Unable to load report data."), "error")
-        return redirect(url_for("client_portal.dashboard"))
-
-    from app.services.client_report_service import build_report_data
+    opened = portal_sections(client)
+    portal_data = {"projects": visible_projects(client)}
+    if "invoices" in opened:
+        portal_data["invoices"] = visible_invoices_by_payment(client.id).all()
+    if "time_entries" in opened:
+        portal_data["hours"] = ClientTimeService(client)
 
     date_range_days = _report_days_from_request()
     report_data = build_report_data(client, portal_data, date_range_days=date_range_days)
@@ -1686,7 +1571,6 @@ def reports():
         time_by_date=report_data["time_by_date"],
         recent_entries=report_data["recent_entries"],
         date_range_days=date_range_days,
-        report_currency=report_data["invoice_summary"].get("currency", "EUR"),
     )
 
 
@@ -1702,27 +1586,30 @@ def _reports_csv_response(client, report_data, date_range_days):
     writer.writerow([_("Client Report"), client.name, _("Last %(days)s days") % {"days": date_range_days}])
     writer.writerow([])
     writer.writerow([_("Summary")])
-    writer.writerow([_("Total Hours"), report_data["total_hours"]])
+    if report_data["total_hours"] is not None:
+        writer.writerow([_("Total Hours"), report_data["total_hours"]])
     inv = report_data["invoice_summary"]
-    for label, key in ((_("Total Invoiced"), "total"), (_("Paid"), "paid"), (_("Outstanding"), "unpaid")):
+    amounts = ((_("Total Invoiced"), "total"), (_("Paid"), "paid"), (_("Outstanding"), "unpaid"))
+    for label, key in amounts if inv else ():
         if len(inv["by_currency"]) > 1:
             # One row per currency, with its code: the amounts are never added together
             for code, row in inv["by_currency"].items():
                 writer.writerow([label, row[key], code])
         else:
             writer.writerow([label, inv[key]])
-    writer.writerow([])
-    writer.writerow([_("Hours by Project")])
-    writer.writerow([_("Project"), _("Hours"), _("Billable Hours")])
-    for ph in report_data["project_hours"]:
-        p = ph.get("project")
-        name = p.name if p else ""
-        writer.writerow([name, ph.get("hours", 0), ph.get("billable_hours", 0)])
-    writer.writerow([])
-    writer.writerow([_("Time by Date")])
-    writer.writerow([_("Date"), _("Hours")])
-    for row in report_data["time_by_date"]:
-        writer.writerow([row.get("date", ""), row.get("hours", 0)])
+    view = time_view(client)
+    if view != "invoices":
+        # Of billed hours all are billable
+        keys = ("name", "hours", "billable_hours") if view == "all" else ("name", "hours")
+        writer.writerow([])
+        writer.writerow([_("Hours by Project")])
+        writer.writerow([_("Project"), _("Hours"), _("Billable Hours")][: len(keys)])
+        writer.writerows([row[key] for key in keys] for row in report_data["project_hours"])
+    if view in ("all", "detailed"):
+        writer.writerow([])
+        writer.writerow([_("Time by Date")])
+        writer.writerow([_("Date"), _("Hours")])
+        writer.writerows([row["date"], row["hours"]] for row in report_data["time_by_date"])
     output.seek(0)
     filename = f"client-report-{date.today().isoformat()}.csv"
     return Response(

@@ -4,6 +4,7 @@ from decimal import Decimal, InvalidOperation
 from flask import Blueprint, current_app, flash, jsonify, redirect, render_template, request, url_for
 from flask_babel import gettext as _
 from flask_login import current_user, login_required
+from sqlalchemy.exc import SQLAlchemyError
 
 from app import db, log_event, track_event
 from app.constants import InvoiceStatus
@@ -677,16 +678,6 @@ def edit_quote(quote_id):
         quote.payment_terms = payment_terms.strip() if payment_terms else None
         quote.visible_to_client = visible_to_client
 
-        # Notify client if quote is made visible
-        if visible_to_client and quote.client_id:
-            try:
-                from app.services.client_notification_service import ClientNotificationService
-
-                notification_service = ClientNotificationService()
-                notification_service.notify_quote_available(quote.id, quote.client_id)
-            except Exception as e:
-                current_app.logger.error(f"Failed to send client notification for quote {quote.id}: {e}", exc_info=True)
-
         # Update discount fields
         quote.discount_type = discount_type if discount_type else None
         quote.discount_amount = discount_amount_decimal if discount_amount_decimal else None
@@ -920,10 +911,19 @@ def edit_quote(quote_id):
             except (TypeError, ValueError, InvalidOperation):
                 pass
 
-        quote.calculate_totals()
-        quote.invalidate_approval()
+        try:
+            # quote.items still has the removed lines and lacks the new ones: reload it for the total
+            db.session.flush()
+            db.session.expire(quote, ["items"])
+            quote.calculate_totals()
+            quote.invalidate_approval()
+            saved = safe_commit("edit_quote", {"quote_id": quote_id})
+        except SQLAlchemyError:
+            db.session.rollback()
+            current_app.logger.exception("Could not store the lines of quote %s", quote_id)
+            saved = False
 
-        if not safe_commit("edit_quote", {"quote_id": quote_id}):
+        if not saved:
             flash(_("Could not update quote due to a database error. Please check server logs."), "error")
             inv = _quote_form_inventory_context()
             return render_template(
@@ -932,6 +932,16 @@ def edit_quote(quote_id):
                 clients=Client.get_active_clients(),
                 **inv,
             )
+
+        # Notify client if quote is visible: once, with the saved totals
+        if visible_to_client and quote.client_id:
+            try:
+                from app.services.client_notification_service import ClientNotificationService
+
+                notification_service = ClientNotificationService()
+                notification_service.notify_quote_available(quote.id, quote.client_id)
+            except Exception as e:
+                current_app.logger.error(f"Failed to send client notification for quote {quote.id}: {e}", exc_info=True)
 
         log_event("quote.updated", user_id=current_user.id, quote_id=quote.id, quote_title=title)
         track_event(current_user.id, "quote.updated", {"quote_id": quote.id, "quote_title": title})
@@ -1275,16 +1285,6 @@ def upload_attachment(quote_id):
     mime_type = file.content_type or "application/octet-stream"
     description = request.form.get("description", "").strip() or None
     is_visible_to_client = request.form.get("is_visible_to_client", "false").lower() == "true"
-
-    # Notify client if quote is being made visible
-    if is_visible_to_client and not quote.visible_to_client and quote.client_id:
-        try:
-            from app.services.client_notification_service import ClientNotificationService
-
-            notification_service = ClientNotificationService()
-            notification_service.notify_quote_available(quote.id, quote.client_id)
-        except Exception as e:
-            current_app.logger.error(f"Failed to send client notification for quote {quote.id}: {e}", exc_info=True)
 
     # Create attachment record
     attachment = QuoteAttachment(

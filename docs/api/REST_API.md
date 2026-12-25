@@ -578,6 +578,8 @@ PUT /api/v1/projects/{project_id}
 
 **Required Scope:** `write:projects`
 
+Note: `client_id` cannot be changed once the project has time entries (running timers and non-billable time included), expenses, mileage, per diems, project costs, recurring costs, extra goods, purchase orders, invoices or recurring invoices, in any status (rejected, cancelled and paused ones included), or comments or files shared with the client (internal ones do not count). Such a request returns **409** `client_change_blocked` and none of its fields are saved.
+
 **409** `currency_change_blocked`: the project has hours, documents or a prepayment, and `currency_code` or a `client_id` with another currency would change its currency. Filling in an empty currency is accepted; `warnings` then names unbilled expenses, costs and active recurring invoices in other currencies, and hours that no longer count because of the client's rate. An unknown code is a **400**.
 
 **409** `project_has_prepayment`: a client has prepaid money for the project, so `client_id` cannot change.
@@ -1363,6 +1365,10 @@ Both `reports/unbilled` and `reports/expenses` keep currencies apart: `by_curren
 ### Payments
 
 Payment CRUD lives under `/api/v1/payments` (`read:payments` / `write:payments`). Recording a completed payment that fully settles an invoice emits `invoice.paid`; refunds emit `payment.refunded`. A payment counts only in the currency of its invoice: another `currency` returns **409** `currency_mismatch`, and amounts are never converted. Without `currency` a new payment is in the one of the invoice. A payment made from the client's prepayment cannot be changed or deleted: **409** `prepayment_draw`. See [Webhooks](../features/webhooks.md).
+
+### Client portal
+
+The API of the client portal (`/api/v1/portal`) and what a client sees in it are described in [Client Portal](../CLIENT_PORTAL.md#choosing-what-a-client-sees).
 
 ## Webhook Support
 

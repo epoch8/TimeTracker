@@ -62,7 +62,7 @@ def test_moving_to_a_client_in_another_currency(app, user):
     other = ClientFactory(currency_code="EUR")
     db.session.commit()
     result = ProjectService().update_project(project.id, user.id, client_id=other.id)
-    assert (result["success"], result["error"]) == (False, "currency_change_blocked")
+    assert (result["success"], result["error"]) == (False, "client_change_blocked")
     assert project.effective_currency == "USD"
 
 

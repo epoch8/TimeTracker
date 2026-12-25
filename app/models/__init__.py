@@ -26,6 +26,7 @@ from .client_note import ClientNote
 from .client_notification import ClientNotification, ClientNotificationPreferences, NotificationType
 from .client_portal_customization import ClientPortalCustomization
 from .client_portal_dashboard_preference import DEFAULT_WIDGET_ORDER, VALID_WIDGET_IDS, ClientPortalDashboardPreference
+from .client_portal_person import ClientPortalPerson
 from .client_prepaid_consumption import ClientPrepaidConsumption
 from .client_survey import ClientSurvey
 from .client_time_approval import ClientApprovalPolicy, ClientApprovalStatus, ClientTimeApproval
@@ -289,6 +290,7 @@ __all__ = [
     "RecurringTask",
     "ClientPortalCustomization",
     "ClientPortalDashboardPreference",
+    "ClientPortalPerson",
     "DEFAULT_WIDGET_ORDER",
     "VALID_WIDGET_IDS",
     "MAIN_DASHBOARD_ALWAYS_VISIBLE",

@@ -161,7 +161,11 @@
                 <div class="mt-6 border-t border-border-light dark:border-border-dark pt-6">
                     <h3 class="text-lg font-semibold mb-4">{{ _('Client Portal Access') }}</h3>
                     <p class="text-sm text-text-muted-light dark:text-text-muted-dark mb-4">
+                        {% if portal_uses_passwords %}
                         {{ _('Enable portal access for this client. Clients can log in with their own credentials to view projects, invoices, and time entries.') }}
+                        {% else %}
+                        {{ _('Enable portal access for this client. Clients use single sign-on to view projects, invoices, and time entries.') }}
+                        {% endif %}
                         {{ _('This is the recommended setup for external clients (login URL: /client-portal/login).') }}
                     </p>
                     <div class="space-y-4">
@@ -170,26 +174,60 @@
                             <label for="portal_enabled" class="ml-2 block text-sm text-gray-900 dark:text-gray-300">{{ _('Enable Client Portal') }}</label>
                         </div>
                         <div id="portal_fields" style="display: {% if client.portal_enabled %}block{% else %}none{% endif %};">
-                            <div class="mt-4">
-                                <div class="flex items-center">
-                                    <input type="checkbox" name="portal_issues_enabled" id="portal_issues_enabled" {% if client.portal_issues_enabled %}checked{% endif %} class="h-4 w-4 rounded border-gray-300 text-indigo-600 shadow-sm focus:border-indigo-500 focus:ring-indigo-500">
-                                    <label for="portal_issues_enabled" class="ml-2 block text-sm text-gray-900 dark:text-gray-300">{{ _('Enable Issue Reporting') }}</label>
+                            {% set open_sections = client_portal_sections(client) %}
+                            {% set checkbox = 'h-4 w-4 rounded border-gray-300 text-indigo-600 shadow-sm focus:border-indigo-500 focus:ring-indigo-500' %}
+                            <fieldset class="mt-4">
+                                <legend class="form-label">{{ _('What the client sees') }}</legend>
+                                <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 text-sm text-gray-900 dark:text-gray-300">
+                                    {% for name, label in [
+                                        ('projects', _('Projects')),
+                                        ('invoices', _('Invoices')),
+                                        ('notifications', _('Notifications')),
+                                        ('approvals', _('Approvals')),
+                                        ('messages', _('Messages')),
+                                        ('quotes', _('Quotes')),
+                                        ('documents', _('Documents')),
+                                        ('reports', _('Reports')),
+                                        ('activity', _('Activity')),
+                                    ] + ([('prepayment', _('Prepayment'))] if is_module_enabled('prepayments') else []) %}
+                                    <label class="flex items-center gap-2">
+                                        <input type="checkbox" name="portal_sections" value="{{ name }}" {% if name in open_sections %}checked{% endif %} class="{{ checkbox }}">
+                                        <span>{{ label }}</span>
+                                    </label>
+                                    {% endfor %}
+                                    <label class="flex items-center gap-2" title="{{ _('Allow clients to report bugs and issues through the portal') }}">
+                                        <input type="checkbox" name="portal_issues_enabled" id="portal_issues_enabled" {% if 'issues' in open_sections %}checked{% endif %} class="{{ checkbox }}">
+                                        <span>{{ _('Issues') }}</span>
+                                    </label>
                                 </div>
-                                <p class="text-xs text-text-muted-light dark:text-text-muted-dark mt-1 ml-6">
-                                    {{ _('Allow clients to report bugs and issues through the portal') }}
-                                </p>
+                                <p class="text-xs text-text-muted-light dark:text-text-muted-dark mt-1">{{ _('A section without a tick is closed: it is not in the menu, its links do not open, and the client gets no notifications about it.') }}</p>
+                            </fieldset>
+                            <div class="my-4">
+                                {% set time_choice = client_time_view(client) %}
+                                <label for="portal_time" class="form-label">{{ _('Hours') }}</label>
+                                <select id="portal_time" name="portal_time" class="form-select" aria-describedby="portal_time_help">
+                                    {% if time_choice == 'all' or not config.CLIENT_PORTAL_DEFAULT_TIME_DETAIL %}
+                                    <option value="all" {{ 'selected' if time_choice == 'all' }}>{{ _('All tracked time, with rates and budgets of the projects') }}</option>
+                                    {% endif %}
+                                    <option value="invoices" {{ 'selected' if time_choice == 'invoices' }}>{{ _('Only in invoices') }}</option>
+                                    <option value="summary" {{ 'selected' if time_choice == 'summary' }}>{{ _('Summary: billed hours by month and project') }}</option>
+                                    <option value="detailed" {{ 'selected' if time_choice == 'detailed' }}>{{ _('Every entry: billed hours with names and comments') }}</option>
+                                </select>
+                                <p id="portal_time_help" class="text-xs text-text-muted-light dark:text-text-muted-dark mt-1">{{ _('Billed hours are the tracked hours in the issued invoices of this client; a quantity changed by hand on an invoice does not change them. What the lines of an invoice say does not depend on this choice.') }}</p>
                             </div>
                             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                {% if portal_uses_passwords %}
                                 <div>
                                     <label for="portal_username" class="form-label">{{ _('Portal Username') }}</label>
                                     <input type="text" id="portal_username" name="portal_username" value="{{ request.form.get('portal_username', client.portal_username or '') }}" placeholder="{{ _('portal_username') }}" class="form-input">
-                                    <p class="text-xs text-text-muted-light dark:text-text-muted-dark mt-1">{{ _('Unique username for portal login') }}</p>
+                                    <p class="text-xs text-text-muted-light dark:text-text-muted-dark mt-1">{{ _('Unique username for portal login. Leave empty if clients sign in with user accounts.') }}</p>
                                 </div>
                                 <div>
                                     <label for="portal_password" class="form-label">{{ _('Portal Password') }}</label>
                                     <input type="password" id="portal_password" name="portal_password" value="" placeholder="{{ _('Leave empty to keep current password') }}" class="form-input">
                                     <p class="text-xs text-text-muted-light dark:text-text-muted-dark mt-1">{{ _('Set a new password or leave empty to keep current') }}</p>
                                 </div>
+                                {% endif %}
                                 <div class="md:col-span-2">
                                     <label for="custom_domain" class="form-label">{{ _('Custom portal domain') }}</label>
                                     <input type="text" id="custom_domain" name="custom_domain" value="{{ request.form.get('custom_domain', client.custom_domain or '') }}" placeholder="portal.client.com" class="form-input">
@@ -198,7 +236,7 @@
                                     </p>
                                 </div>
                             </div>
-                            {% if client.portal_enabled and client.portal_username %}
+                            {% if portal_uses_passwords and client.portal_enabled and client.portal_username %}
                             <div class="mt-2 text-sm text-text-muted-light dark:text-text-muted-dark">
                                 <i class="fas fa-info-circle"></i> {{ _('Current portal username') }}: <strong>{{ client.portal_username }}</strong>
                             </div>
@@ -229,7 +267,47 @@
                 </div>
             </form>
 
-            {% if client.portal_enabled and client.portal_username and client.email %}
+            {% if portal_uses_sso or client.portal_people %}
+            <div class="mt-4 pt-4 border-t border-border-light dark:border-border-dark">
+                <h3 class="text-lg font-semibold mb-2">{{ _('People who can sign in') }}</h3>
+                {% if client.portal_people %}
+                <table class="w-full responsive-cards text-sm">
+                    <thead>
+                        <tr>
+                            <th scope="col" class="py-2 pr-4 text-left">{{ _('Email') }}</th>
+                            <th scope="col" class="py-2 pr-4 text-left">{{ _('Name') }}</th>
+                            <th scope="col" class="py-2 pr-4 text-left">{{ _('Last sign-in') }}</th>
+                            <th scope="col" class="py-2 text-right">{{ _('Actions') }}</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-border-light dark:divide-border-dark">
+                        {% for person in client.portal_people %}
+                        {% set shown = person.email or person.name or _('No email') %}
+                        <tr>
+                            <td class="py-2 pr-4 break-all" data-label="{{ _('Email') }}">{{ person.email or _('No email') }}</td>
+                            <td class="py-2 pr-4 break-all" data-label="{{ _('Name') }}">{{ person.name or '—' }}</td>
+                            <td class="py-2 pr-4" data-label="{{ _('Last sign-in') }}">{{ person.last_seen_at|local_datetime }}</td>
+                            <td class="py-2 text-right mobile-actions">
+                                <form method="POST" action="{{ url_for('clients.remove_portal_person', client_id=client.id, person_id=person.id) }}" data-confirm="{{ _('Remove %(person)s from %(client)s? The portal closes for them at once.', person=shown, client=client.name) }}" data-confirm-ok="{{ _('Remove') }}">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <button type="submit" class="btn btn-danger btn-sm" aria-label="{{ _('Remove %(person)s', person=shown) }}">{{ _('Remove') }}</button>
+                                </form>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+                {% else %}
+                <p class="text-sm">{{ _('Nobody yet.') }}</p>
+                {% endif %}
+                <p class="text-xs text-text-muted-light dark:text-text-muted-dark mt-2">
+                    {{ _('People of this client sign in once with single sign-on. After that you can give them access.') }}
+                    {% if not client.portal_enabled %}{{ _('This portal is closed: check Enable Client Portal above and save first.') }}{% endif %}
+                </p>
+                <a href="{{ url_for('clients.waiting_for_access') }}" class="btn btn-secondary btn-sm mt-3">{{ _('Waiting for access') }}</a>
+            </div>
+            {% endif %}
+            {% if portal_uses_passwords and client.portal_enabled and client.portal_username and client.email %}
             <div class="mt-4 pt-4 border-t border-border-light dark:border-border-dark">
                 <form method="POST" action="{{ url_for('clients.send_portal_password_email', client_id=client.id) }}" id="send-email-form">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -241,10 +319,23 @@
                     {{ _('Send an email to %(email)s with a link to set their portal password.', email=client.email) }}
                 </p>
             </div>
-            {% elif client.portal_enabled and client.portal_username and not client.email %}
+            {% elif portal_uses_passwords and client.portal_enabled and client.portal_username and not client.email %}
             <div class="mt-4 pt-4 border-t border-border-light dark:border-border-dark">
                 <p class="text-xs text-amber-600 dark:text-amber-400">
                     <i class="fas fa-exclamation-triangle mr-1"></i>{{ _('Email address is required to send password setup email. Please set the client email address above.') }}
+                </p>
+            </div>
+            {% endif %}
+            {% if client.portal_open %}
+            <div class="mt-4 pt-4 border-t border-border-light dark:border-border-dark">
+                <form method="POST" action="{{ url_for('clients.end_portal_sessions', client_id=client.id) }}" data-confirm="{{ _('Sign everybody out of this portal?') }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="btn btn-secondary btn-sm">
+                        <i class="fas fa-sign-out-alt mr-2"></i>{{ _('End all portal sessions') }}
+                    </button>
+                </form>
+                <p class="text-xs text-text-muted-light dark:text-text-muted-dark mt-2">
+                    {{ _('Everybody has to sign in again, and links to set a password stop working. This also happens when you change the password or close the portal.') }}
                 </p>
             </div>
             {% endif %}

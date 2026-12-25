@@ -1,0 +1,49 @@
+{# Table of hours for ClientTimeService rows: `rows`. The columns follow what the client may see of them. #}
+{% set head = 'text-left py-4 px-6 text-sm font-semibold text-text-muted-light dark:text-text-muted-dark' %}
+{% set cell = 'py-4 px-6 text-sm text-text-light dark:text-text-dark' %}
+{% set is_summary = portal_time_view == 'summary' %}
+{% set shows_invoice = portal_time_view == 'detailed' and 'invoices' in portal_sections %}
+<table class="w-full responsive-cards">
+    <thead class="bg-background-light dark:bg-background-dark border-b-2 border-border-light dark:border-border-dark">
+        <tr>
+            <th scope="col" class="{{ head }}">{{ _('Month') if is_summary else _('Date') }}</th>
+            <th scope="col" class="{{ head }}">{{ _('Project') }}</th>
+            {% if not is_summary %}<th scope="col" class="{{ head }}">{{ _('User') }}</th>{% endif %}
+            {% if portal_time_view == 'all' %}<th scope="col" class="{{ head }}">{{ _('Time') }}</th>{% endif %}
+            <th scope="col" class="{{ head }}">{{ _('Duration') }}</th>
+            {% if portal_time_view == 'detailed' %}<th scope="col" class="{{ head }}">{{ _('Description') }}</th>{% endif %}
+            {% if shows_invoice %}<th scope="col" class="{{ head }}">{{ _('Invoice') }}</th>{% endif %}
+        </tr>
+    </thead>
+    <tbody class="divide-y divide-border-light dark:divide-border-dark">
+        {% for row in rows %}
+        <tr class="hover:bg-background-light dark:hover:bg-background-dark transition-colors">
+            <td class="{{ cell }} font-medium" data-label="{{ _('Month') if is_summary else _('Date') }}">{{ row.day|user_date('%Y-%m') if is_summary else (row.start_time or row.day)|user_date }}</td>
+            <td class="{{ cell }}" data-label="{{ _('Project') }}">
+                <span><i class="fas fa-folder text-primary text-xs mr-2"></i>{{ row.project_name or _('N/A') }}</span>
+            </td>
+            {% if not is_summary %}
+            <td class="{{ cell }}" data-label="{{ _('User') }}">
+                <span><i class="fas fa-user text-primary text-xs mr-2"></i>{{ row.user_name or _('N/A') }}</span>
+            </td>
+            {% endif %}
+            {% if portal_time_view == 'all' %}
+            <td class="{{ cell }}" data-label="{{ _('Time') }}">{{ row.start_time|user_time }} → {{ row.end_time|user_time }}</td>
+            {% endif %}
+            <td class="{{ cell }}" data-label="{{ _('Duration') }}">
+                <span class="inline-flex items-center px-3 py-1 rounded-full font-semibold bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400">
+                    <i class="fas fa-clock mr-1.5 text-xs"></i>{{ "%.2f"|format(row.hours) }}h
+                </span>
+            </td>
+            {% if portal_time_view == 'detailed' %}
+            <td class="{{ cell }} max-w-md break-words whitespace-pre-line" data-label="{{ _('Description') }}">{{ row.notes or '-' }}</td>
+            {% endif %}
+            {% if shows_invoice %}
+            <td class="{{ cell }}" data-label="{{ _('Invoice') }}">
+                {% if row.invoice_id %}<a href="{{ url_for('client_portal.view_invoice', invoice_id=row.invoice_id) }}" class="text-primary hover:underline">{{ row.invoice_number }}</a>{% else %}-{% endif %}
+            </td>
+            {% endif %}
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>

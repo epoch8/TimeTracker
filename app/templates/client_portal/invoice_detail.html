@@ -1,9 +1,11 @@
 {% extends "client_portal/base.html" %}
+{% from "client_portal/_payment_label.html" import payment_label %}
 {% from "components/ui.html" import page_header %}
 
 {% block title %}{{ invoice.display_number }} - {{ _('Client Portal') }}{% endblock %}
 
 {% block content %}
+{% set prepaid = invoice.prepaid_amount %}
 {% set breadcrumbs = [
     {'text': _('Client Portal'), 'url': url_for('client_portal.dashboard')},
     {'text': _('Invoices'), 'url': url_for('client_portal.invoices')},
@@ -38,7 +40,7 @@
                     {% if invoice.is_settled %}bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200
                     {% elif invoice.is_overdue %}bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200
                     {% else %}bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200{% endif %}">
-                    {{ invoice.payment_status|replace('_', ' ')|title }}
+                    {{ payment_label(invoice, prepaid) }}
                 </span>
             </p>
             {% if invoice.is_overdue %}
@@ -47,7 +49,16 @@
         </div>
     </div>
 
-    {% if invoice.items %}
+    {% macro line(description, quantity, unit_price, total) %}
+                    <tr class="border-b border-border-light dark:border-border-dark">
+                        <td class="p-3" data-label="{{ _('Description') }}">{{ description }}</td>
+                        <td class="p-3" data-label="{{ _('Quantity') }}">{{ "%.2f"|format(quantity) }}</td>
+                        <td class="p-3" data-label="{{ _('Unit Price') }}">{{ "%.2f"|format(unit_price) }} {{ invoice.currency_code }}</td>
+                        <td class="p-3 font-medium" data-label="{{ _('Total') }}">{{ "%.2f"|format(total) }} {{ invoice.currency_code }}</td>
+                    </tr>
+    {% endmacro %}
+    {% set goods, expenses = invoice.extra_goods|list, invoice.billed_expenses()|list %}
+    {% if invoice.items or goods or expenses %}
     <div class="mb-6">
         <h3 class="text-lg font-semibold mb-4">{{ _('Invoice Items') }}</h3>
         <div class="overflow-x-auto">
@@ -61,14 +72,9 @@
                     </tr>
                 </thead>
                 <tbody>
-                    {% for item in invoice.items %}
-                    <tr class="border-b border-border-light dark:border-border-dark">
-                        <td class="p-3" data-label="{{ _('Description') }}">{{ item.description }}</td>
-                        <td class="p-3" data-label="{{ _('Quantity') }}">{{ "%.2f"|format(item.quantity) }}</td>
-                        <td class="p-3" data-label="{{ _('Unit Price') }}">{{ "%.2f"|format(item.unit_price) }} {{ invoice.currency_code }}</td>
-                        <td class="p-3 font-medium" data-label="{{ _('Total') }}">{{ "%.2f"|format(item.total_amount) }} {{ invoice.currency_code }}</td>
-                    </tr>
-                    {% endfor %}
+                    {% for item in invoice.items %}{{ line(item.description, item.quantity, item.unit_price, item.total_amount) }}{% endfor %}
+                    {% for good in goods %}{{ line(good.name, good.quantity, good.unit_price, good.total_amount) }}{% endfor %}
+                    {% for expense in expenses %}{{ line(expense.title, 1, expense.total_amount, expense.total_amount) }}{% endfor %}
                 </tbody>
             </table>
         </div>
@@ -92,6 +98,12 @@
                     <span>{{ _('Total') }}:</span>
                     <span>{{ "%.2f"|format(invoice.total_amount) }} {{ invoice.currency_code }}</span>
                 </div>
+                {% for label, amount in [(_('Paid from prepayment'), prepaid), (_('Paid'), invoice.client_paid_amount), (_('Credit Notes'), invoice.issued_credits_total)] if amount > 0 %}
+                <div class="flex justify-between text-sm">
+                    <span class="text-text-muted-light dark:text-text-muted-dark">{{ label }}:</span>
+                    <span>{{ "%.2f"|format(amount) }} {{ invoice.currency_code }}</span>
+                </div>
+                {% endfor %}
                 {% if not invoice.is_settled %}
                 <div class="flex justify-between text-sm text-red-600 pt-2">
                     <span>{{ _('Outstanding') }}:</span>

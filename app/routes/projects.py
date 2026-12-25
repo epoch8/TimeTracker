@@ -1007,7 +1007,10 @@ def edit_project(project_id):
         name = request.form.get("name", "").strip()
         client_id = request.form.get("client_id", "").strip()
         locked_id = get_locked_client_id()
-        if locked_id:
+        if project.has_client_work:
+            # The client field is disabled on the page, so the browser does not send it
+            client_id = client_id or str(project.client_id)
+        elif locked_id:
             client_id = str(locked_id)
         description = request.form.get("description", "").strip()
         billable = request.form.get("billable") == "on"
@@ -1085,7 +1088,7 @@ def edit_project(project_id):
             project_id=project.id,
             user_id=current_user.id,
             name=name,
-            client_id=int(client_id),
+            client_id=client_id,
             description=description if description else None,
             billable=billable,
             hourly_rate=float(hourly_rate) if hourly_rate else None,

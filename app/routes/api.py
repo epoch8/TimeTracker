@@ -20,6 +20,11 @@ from app.services.global_search_service import run_global_search
 from app.services.llm_service import AIServiceError, LLMService
 from app.services.time_tracking_service import TimeTrackingService
 from app.utils.api_deprecation import deprecated_session_api
+from app.utils.client_portal_session import (
+    get_active_native_client_portal_id,
+    is_person_signed_in,
+    signed_in_person_room,
+)
 from app.utils.db import safe_commit
 from app.utils.error_handling import DEFAULT_CLIENT_ERROR, client_error_payload, client_error_response
 from app.utils.scope_filter import (
@@ -2862,8 +2867,7 @@ def save_user_theme():
 @socketio.on("connect")
 def handle_connect():
     """Reject unauthenticated Socket.IO connections (session or client portal)."""
-    portal_id = session.get("client_portal_id")
-    if current_user.is_authenticated or portal_id:
+    if current_user.is_authenticated or get_active_native_client_portal_id():
         return True
     print(f"Rejecting unauthenticated Socket.IO connect: {request.sid}")
     return False
@@ -2962,7 +2966,13 @@ def handle_join_client_room(data):
     client_id = _get_client_id_from_session()
     if client_id is None:
         return
-    room = f"client_portal_{client_id}"
+    if is_person_signed_in():
+        # A room of their own: whoever is removed hears nothing more, and the others stay connected
+        room = signed_in_person_room()
+        if room is None:
+            return
+    else:
+        room = f"client_portal_{client_id}"
     join_room(room)
 
 
@@ -2971,4 +2981,4 @@ def handle_leave_client_room(data):
     """Leave client portal room."""
     client_id = _get_client_id_from_session()
     if client_id is not None:
-        leave_room(f"client_portal_{client_id}")
+        leave_room(signed_in_person_room() or f"client_portal_{client_id}")

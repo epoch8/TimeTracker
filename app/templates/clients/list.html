@@ -6,12 +6,20 @@
     {'text': 'Clients'}
 ] %}
 
+{% set actions %}
+{% if people_waiting is not none %}
+<a href="{{ url_for('clients.waiting_for_access') }}" class="btn btn-secondary"><i class="fas fa-user-clock mr-2" aria-hidden="true"></i>{{ _('Waiting for access') }}{% if people_waiting %} ({{ people_waiting }}){% endif %}</a>
+{% endif %}
+{% if current_user.is_admin or has_permission('create_clients') %}
+<a href="{{ url_for('clients.create_client') }}" class="btn btn-primary"><i class="fas fa-plus mr-2"></i>Create Client</a>
+{% endif %}
+{% endset %}
 {{ page_header(
     icon_class='fas fa-users',
     title_text='Clients',
     subtitle_text='Manage your clients here',
     breadcrumbs=breadcrumbs,
-    actions_html='<a href="' + url_for("clients.create_client") + '" class="btn btn-primary"><i class="fas fa-plus mr-2"></i>Create Client</a>' if (current_user.is_admin or has_permission('create_clients')) else None
+    actions_html=actions
 ) }}
 
 <div class="card p-4 sm:p-6 mb-6">

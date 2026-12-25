@@ -275,7 +275,10 @@ class User(UserMixin, db.Model):
         """
         Set the user's password hash.
         For OIDC users, password is optional.
+        Changing the password of a portal-only user ends the open sessions of that portal.
         """
+        if self.password_hash and self.portal_only and self.client:
+            self.client.end_portal_sessions()
         if password:
             self.password_hash = generate_password_hash(password)
         else:
@@ -655,6 +658,8 @@ class User(UserMixin, db.Model):
         if not self.is_client_portal_user:
             return None
 
+        from app.services.client_visibility import visible_invoices
+
         from .client import Client
         from .invoice import Invoice
         from .project import Project
@@ -666,14 +671,14 @@ class User(UserMixin, db.Model):
             # Relationship might not be loaded, query directly
             client = Client.query.get(self.client_id)
 
-        if not client:
+        if not client or not client.portal_open:
             return None
 
         # Get active projects for this client
         projects = Project.query.filter_by(client_id=client.id, status="active").order_by(Project.name).all()
 
-        # Get invoices for this client
-        invoices = Invoice.query.filter_by(client_id=client.id).order_by(Invoice.issue_date.desc()).limit(50).all()
+        # Get issued invoices for this client
+        invoices = visible_invoices(client.id).order_by(Invoice.issue_date.desc()).limit(50).all()
 
         # Get time entries for projects belonging to this client
         project_ids = [p.id for p in projects]

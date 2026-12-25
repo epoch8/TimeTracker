@@ -4,6 +4,8 @@ Repository for client data access operations.
 
 from typing import List, Optional
 
+from sqlalchemy import func
+
 from app.models import Client
 from app.repositories.base_repository import BaseRepository
 
@@ -30,3 +32,8 @@ class ClientRepository(BaseRepository[Client]):
     def get_by_name(self, name: str) -> Optional[Client]:
         """Get client by name"""
         return self.model.query.filter_by(name=name).first()
+
+    def is_portal_username_taken(self, username: str, exclude_id: Optional[int] = None) -> bool:
+        """Whether a client, with an open or a closed portal, has this username in any letter case"""
+        same_name = self.model.query.filter(func.lower(Client.portal_username) == username.strip().lower())
+        return same_name.filter(Client.id != exclude_id).first() is not None

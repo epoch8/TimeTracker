@@ -3,12 +3,16 @@ Client Activity Feed Service
 
 Builds a unified, client-visible activity feed from Activity and Comment models.
 Only includes events for the client's projects and excludes internal-only comments.
+It tells no more than the pages do: nothing of a closed section, and no work in progress unless the client
+sees all tracked time.
 """
 
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from app.models import Activity, Comment, Project, TimeEntry
+from app import db
+from app.models import Activity, Client, Comment, Project, TimeEntry
+from app.services.client_visibility import portal_sections, time_view
 
 
 def get_client_activity_feed(
@@ -22,9 +26,13 @@ def get_client_activity_feed(
     Each feed item is a dict: feed_type, created_at, description, action, project_name,
     project_id, link_url, user_display_name, entity_type, entity_id, extra.
     """
+    client = db.session.get(Client, client_id)
     project_ids = [p.id for p in Project.query.filter_by(client_id=client_id).with_entities(Project.id).all()]
-    if not project_ids:
+    if client is None or not project_ids:
         return []
+    commented_ids = project_ids if "projects" in portal_sections(client) else []
+    timed_ids = project_ids if time_view(client) == "all" else []
+    active_ids = commented_ids and timed_ids
 
     feed_items: List[Dict[str, Any]] = []
 
@@ -32,7 +40,7 @@ def get_client_activity_feed(
     project_activities = (
         Activity.query.filter(
             Activity.entity_type == "project",
-            Activity.entity_id.in_(project_ids),
+            Activity.entity_id.in_(active_ids),
         )
         .order_by(Activity.created_at.desc())
         .limit(limit * 2)
@@ -43,7 +51,7 @@ def get_client_activity_feed(
     time_entry_ids = [
         row[0]
         for row in TimeEntry.query.filter(
-            TimeEntry.project_id.in_(project_ids),
+            TimeEntry.project_id.in_(timed_ids),
         )
         .with_entities(TimeEntry.id)
         .all()
@@ -76,7 +84,7 @@ def get_client_activity_feed(
     # Comments: client-visible only (is_internal == False)
     comments = (
         Comment.query.filter(
-            Comment.project_id.in_(project_ids),
+            Comment.project_id.in_(commented_ids),
             Comment.is_internal == False,
         )
         .order_by(Comment.created_at.desc())

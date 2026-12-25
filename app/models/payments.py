@@ -60,6 +60,11 @@ class Payment(db.Model):
         """Currency of the amount: a payment saved without one is in the currency of its invoice."""
         return self.currency or self.invoice.currency_code
 
+    @classmethod
+    def from_prepayment(cls) -> Any:
+        """Condition for a query of what is paid from prepayments now, without what was given back to them."""
+        return db.and_(~cls.client_money(), cls.status == "completed")
+
     def calculate_net_amount(self):
         """Calculate net amount after fees"""
         if self.gateway_fee:

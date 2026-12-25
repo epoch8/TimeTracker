@@ -58,14 +58,14 @@
                     </span>
                 </div>
 
-                {% if issue.project %}
+                {% if issue.project and 'projects' in portal_sections %}
                 <div>
                     <span class="text-sm text-text-muted-light dark:text-text-muted-dark">{{ _('Project') }}:</span>
                     <span class="ml-2">{{ issue.project.name }}</span>
                 </div>
                 {% endif %}
 
-                {% if issue.task %}
+                {% if issue.task and 'projects' in portal_sections %}
                 <div>
                     <span class="text-sm text-text-muted-light dark:text-text-muted-dark">{{ _('Linked Task') }}:</span>
                     <span class="ml-2">{{ issue.task.name }}</span>

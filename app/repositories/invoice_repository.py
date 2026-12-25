@@ -3,12 +3,14 @@ Repository for invoice data access operations.
 """
 
 from datetime import date, datetime
-from typing import List, Optional, Set
+from decimal import Decimal
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
-from sqlalchemy.orm import joinedload
+from sqlalchemy import func
+from sqlalchemy.orm import Query, joinedload
 
 from app import db
-from app.constants import InvoiceStatus, PaymentStatus
+from app.constants import SETTLED_PAYMENT_STATUSES, InvoiceStatus, PaymentStatus
 from app.models import Client, CreditNote, Expense, ExtraGood, Invoice, InvoiceTimeLink, Project, ProjectCost, TimeEntry
 from app.repositories.base_repository import BaseRepository
 
@@ -41,6 +43,10 @@ class InvoiceRepository(BaseRepository[Invoice]):
             query = query.options(joinedload(Invoice.project), joinedload(Invoice.client))
 
         return query.order_by(Invoice.issue_date.desc()).all()
+
+    def query_by_client(self, client_id: int, statuses: Iterable[str]) -> Query:
+        """Query of a client's invoices in any of the statuses, in no particular order"""
+        return self.query().filter(Invoice.client_id == client_id, Invoice.status.in_(statuses))
 
     def get_by_status(self, status: str, include_relations: bool = False) -> List[Invoice]:
         """Get invoices by status"""
@@ -143,6 +149,39 @@ class InvoiceRepository(BaseRepository[Invoice]):
             invoice.amount_paid = invoice.total_amount
             return invoice
         return None
+
+    def get_other_open_emails(self, client: Client) -> List[Tuple[str, int]]:
+        """Addresses of open invoices that differ from the client's, each with the number of invoices"""
+        open_statuses = (InvoiceStatus.ISSUED.value, InvoiceStatus.SENT.value, InvoiceStatus.OVERDUE.value)
+        return (
+            db.session.query(Invoice.client_email, func.count(Invoice.id))
+            .filter(
+                Invoice.client_id == client.id,
+                Invoice.status.in_(open_statuses),
+                Invoice.payment_status.notin_(SETTLED_PAYMENT_STATUSES),
+                Invoice.client_email != "",
+                func.lower(Invoice.client_email) != (client.email or "").lower(),
+            )
+            .group_by(Invoice.client_email)
+            .order_by(Invoice.client_email)
+            .all()
+        )
+
+    def get_amounts_owed(self, invoices: Iterable[Invoice]) -> Dict[int, Decimal]:
+        """What is owed on each open invoice, by id: ``outstanding_amount``, with all credit notes in one query
+
+        Only open invoices: money overpaid on one does not reduce what is owed on another.
+        """
+        owed = {
+            inv.id: inv.total_amount + (inv.late_fee_amount or 0) - (inv.amount_paid or 0)
+            for inv in invoices
+            if not inv.is_settled
+        }
+        if owed:
+            for note in CreditNote.query.filter(CreditNote.invoice_id.in_(owed)):
+                if note.is_issued:
+                    owed[note.invoice_id] -= note.amount
+        return owed
 
     def lock(self, invoice: Invoice) -> None:
         """Hold the invoice until the transaction ends, and read what others saved to it meanwhile.

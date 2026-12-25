@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Dict, Optional
 
+from sqlalchemy import func
 from sqlalchemy.orm import validates
 from sqlalchemy.orm.attributes import flag_modified
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -12,6 +13,11 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from app import db
 
 from .client_prepaid_consumption import ClientPrepaidConsumption
+
+
+def new_session_key() -> str:
+    """A value that a sign-in to the client portal carries; a new one ends the sign-ins made before."""
+    return secrets.token_urlsafe(32)
 
 
 class Client(db.Model):
@@ -56,6 +62,8 @@ class Client(db.Model):
     portal_password_hash = db.Column(db.String(255), nullable=True)  # Hashed password for portal access
     password_setup_token = db.Column(db.String(100), nullable=True, index=True)  # Token for password setup/reset
     password_setup_token_expires = db.Column(db.DateTime, nullable=True)  # Token expiration time
+    # A sign-in to the portal carries this value and ends when it changes
+    portal_session_key = db.Column(db.String(43), nullable=True, default=new_session_key)
     portal_issues_enabled = db.Column(
         db.Boolean, default=True, nullable=False
     )  # Enable/disable issue reporting in portal
@@ -379,11 +387,30 @@ class Client(db.Model):
 
     # Client portal helpers
     def set_portal_password(self, password):
-        """Set the portal password for this client"""
+        """Set the portal password for this client. Changing it ends open sessions, the first one doesn't."""
+        if self.portal_password_hash:
+            self.end_portal_sessions()
+        self.clear_password_setup_token()
         if password:
             self.portal_password_hash = generate_password_hash(password)
         else:
             self.portal_password_hash = None
+            # Written even when it was empty here: a link from a letter may have set a password meanwhile
+            flag_modified(self, "portal_password_hash")
+
+    def end_portal_sessions(self) -> None:
+        """Make everybody sign in to the portal again; links to set a password stop working. The caller commits."""
+        self.portal_session_key = new_session_key()
+        self.clear_password_setup_token()
+
+    @validates("portal_enabled", "status")
+    def _end_sessions_when_portal_opens_or_closes(self, field, value):
+        """Here and not in the screens, so that no way to close a portal or deactivate a client can miss it."""
+        was_open = self.portal_enabled if field == "portal_enabled" else self.is_active
+        is_open = value if field == "portal_enabled" else value == "active"
+        if bool(was_open) != bool(is_open):
+            self.end_portal_sessions()
+        return value
 
     def check_portal_password(self, password):
         """Check if the provided password matches the portal password"""
@@ -392,35 +419,14 @@ class Client(db.Model):
         return check_password_hash(self.portal_password_hash, password)
 
     @property
+    def portal_open(self) -> bool:
+        """Whether the portal is open, whatever the way to sign in."""
+        return bool(self.portal_enabled and self.is_active)
+
+    @property
     def has_portal_access(self):
-        """Check if client has portal access enabled and credentials set"""
+        """Whether the client can sign in with a username and a password of its own. See also ``portal_open``."""
         return self.portal_enabled and self.portal_username and self.portal_password_hash
-
-    def get_portal_data(self):
-        """Get data for client portal view (projects, invoices, time entries)"""
-        if not self.has_portal_access:
-            return None
-
-        from .invoice import Invoice
-        from .project import Project
-        from .time_entry import TimeEntry
-
-        # Get active projects for this client
-        projects = Project.query.filter_by(client_id=self.id, status="active").order_by(Project.name).all()
-
-        # Get invoices for this client
-        invoices = Invoice.query.filter_by(client_id=self.id).order_by(Invoice.issue_date.desc()).limit(50).all()
-
-        # Get time entries for projects belonging to this client
-        project_ids = [p.id for p in projects]
-        time_entries = (
-            TimeEntry.query.filter(TimeEntry.project_id.in_(project_ids), TimeEntry.end_time.isnot(None))
-            .order_by(TimeEntry.start_time.desc())
-            .limit(100)
-            .all()
-        )
-
-        return {"client": self, "projects": projects, "invoices": invoices, "time_entries": time_entries}
 
     def generate_password_setup_token(self, expires_hours=24):
         """Generate a secure token for password setup/reset"""
@@ -450,8 +456,6 @@ class Client(db.Model):
     @classmethod
     def find_portal_by_username(cls, username):
         """Find an enabled portal client by username (case-insensitive)."""
-        from sqlalchemy import func
-
         if not username:
             return None
         normalized = username.strip().lower()
@@ -476,13 +480,16 @@ class Client(db.Model):
         return client
 
     @classmethod
-    def find_by_password_token(cls, token):
-        """Find a client by password setup token"""
+    def find_by_password_token(cls, token, for_update=False):
+        """Find a client by password setup token. ``for_update`` reads the row again and locks it until the commit."""
         if not token:
             return None
 
-        client = cls.query.filter_by(password_setup_token=token).first()
-        if not client:
+        query = cls.query.filter_by(password_setup_token=token)
+        if for_update:
+            query = query.populate_existing().with_for_update()
+        client = query.first()
+        if not client or not client.portal_open:
             return None
 
         if client.password_setup_token_expires and client.password_setup_token_expires < datetime.utcnow():

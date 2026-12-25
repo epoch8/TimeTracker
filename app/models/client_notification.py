@@ -85,11 +85,6 @@ class ClientNotification(db.Model):
         }
 
     @classmethod
-    def get_unread_count(cls, client_id):
-        """Get count of unread notifications for a client"""
-        return cls.query.filter_by(client_id=client_id, is_read=False).count()
-
-    @classmethod
     def get_recent_notifications(cls, client_id, limit=20):
         """Get recent notifications for a client"""
         return cls.query.filter_by(client_id=client_id).order_by(cls.created_at.desc()).limit(limit).all()

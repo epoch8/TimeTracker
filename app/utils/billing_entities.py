@@ -426,7 +426,7 @@ def seller_settings_for(invoice, settings):
 # deleted draft leaves no gap. An entity with no series at all keeps the entity's own number format,
 # given when the draft is created (as before series existed).
 
-# session.info key: invoices of our legal entities that left draft, whose client may need the notification
+# session.info key: invoices that left draft, whose client may need the notification
 _NOTIFY_CANDIDATES = "invoice_numbering_notify"
 
 DRAFT_PREFIX = "DRAFT-"
@@ -978,7 +978,7 @@ def _flush_state(session):
 
 
 def numbering_before_flush(session):
-    """``before_flush``: number the invoices that leave draft (see ``allocate_for_invoice``)."""
+    """``before_flush``: number the invoices that leave draft (see ``allocate_for_invoice``) and list them to notify."""
     from app.models import Invoice
 
     # Bookkeeping of one flush only: a flush that failed must not leave numbers behind
@@ -990,7 +990,7 @@ def numbering_before_flush(session):
             continue
         if obj in session.new and getattr(obj, "_draft_placeholder_pending", False):
             session.info.setdefault("invoice_drafts_to_name", []).append(obj)
-        if (obj.billing_entity_id or is_draft_placeholder(obj.invoice_number)) and _leaving_draft(obj):
+        if _leaving_draft(obj):
             leaving.append(obj)
     if not leaving:
         return
@@ -1004,42 +1004,20 @@ def numbering_before_flush(session):
             for invoice in leaving:
                 allocate_for_invoice(invoice, settings=settings)
         for invoice in leaving:
-            if invoice.id and invoice.client_id and invoice.billing_entity_id:
-                # The client was not told about the draft (see notify_on_issue): it is told now, with its number
+            if invoice.id and invoice.client_id:
+                # The client was not told about the draft: it is told now, with its number
                 session.info.setdefault(_NOTIFY_CANDIDATES, []).append(invoice.id)
 
 
-def notify_on_issue(invoice):
-    """True when the client hears of this invoice when it is issued, not when it is created.
-
-    A draft from one of our legal entities may still be renumbered, edited or deleted, so the "new invoice"
-    notification waits for the issue: with DRAFT-…, a number set by hand or a number given at creation.
-    """
-    return bool(
-        invoice is not None
-        and (invoice.status or "draft") == "draft"
-        and (invoice.billing_entity_id or is_draft_placeholder(invoice.invoice_number))
-    )
-
-
-def _already_notified(invoice):
-    """True when the client already has a "new invoice" notification for this invoice (e.g. from before the series)."""
-    from app.models.client_notification import ClientNotification, NotificationType
-
-    url = f"/client-portal/invoices/{invoice.id}"
-    rows = ClientNotification.query.filter_by(
-        client_id=invoice.client_id, type=NotificationType.INVOICE_CREATED.value
-    ).all()
-    return any(n.link_url == url or (n.extra_data or {}).get("invoice_id") == invoice.id for n in rows)
-
-
 def send_issue_notifications():
-    """Notify clients about invoices issued from a draft of our legal entity.
+    """Notify clients about invoices issued from a draft.
+
+    A draft may still be renumbered, edited or deleted, so the "new invoice" notification waits for the issue.
 
     Called when a request or an app context ends: a commit can't send (no SQL in ``after_commit``),
     and savepoints make commit and rollback events unreliable for "was it issued". So the hook only
     lists candidates, and each one is read again from the database here: an invoice whose issue was
-    rolled back is still a draft and is skipped, one the client already heard of is skipped too.
+    rolled back is still a draft and is skipped. An invoice is announced once (see ``notify_invoice_created``).
     """
     try:
         if not db.session.registry.has():
@@ -1062,7 +1040,7 @@ def send_issue_notifications():
             invoice = db.session.get(Invoice, invoice_id)
             if invoice is None or not invoice.client_id or invoice.status in _NOT_ISSUED:
                 continue
-            if is_draft_placeholder(invoice.invoice_number) or _already_notified(invoice):
+            if is_draft_placeholder(invoice.invoice_number):
                 continue
             ClientNotificationService().notify_invoice_created(invoice.id, invoice.client_id)
         except Exception:
