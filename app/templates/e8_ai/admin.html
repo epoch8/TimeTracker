@@ -1,0 +1,125 @@
+{% extends "base.html" %}
+{% block title %}AI assistants – Admin{% endblock %}
+
+{% block content %}
+<div class="container mx-auto px-4 py-8 max-w-5xl">
+    <nav class="text-sm text-text-muted-light dark:text-text-muted-dark mb-2">Admin / AI assistants</nav>
+    <div class="mb-8">
+        <h1 class="text-3xl font-bold text-gray-900 dark:text-white">AI assistants (MCP)</h1>
+        <p class="text-gray-600 dark:text-gray-400 mt-2">Who has connected an assistant, what it gets, and what it has done. People connect from <a href="{{ url_for('e8_ai_assistants.settings') }}" class="text-primary hover:underline">Settings › AI assistants</a>.</p>
+        {% if not mcp_url %}
+        <p class="mt-3 text-sm text-amber-700 dark:text-amber-300"><i class="fas fa-info-circle mr-1" aria-hidden="true"></i>MCP_RESOURCE_URL is not set, so people see "MCP is not set up" on their page.</p>
+        {% endif %}
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6" data-testid="tiles">
+        <div class="bg-card-light dark:bg-card-dark rounded-lg shadow-md p-5">
+            <p class="text-sm text-text-muted-light dark:text-text-muted-dark">Hours logged by assistants, this month</p>
+            <p class="text-3xl font-bold mt-1" data-testid="agent-hours">{{ stats.hours }}</p>
+        </div>
+        <div class="bg-card-light dark:bg-card-dark rounded-lg shadow-md p-5">
+            <p class="text-sm text-text-muted-light dark:text-text-muted-dark">Assistant entries waiting for approval</p>
+            <p class="text-3xl font-bold mt-1">{{ stats.unconfirmed }}</p>
+            {% if stats.unconfirmed and review_url %}<a href="{{ review_url }}" class="text-sm text-primary hover:underline">Review before invoicing</a>{% endif %}
+        </div>
+        <div class="bg-card-light dark:bg-card-dark rounded-lg shadow-md p-5">
+            <p class="text-sm text-text-muted-light dark:text-text-muted-dark">People connected</p>
+            <p class="text-3xl font-bold mt-1">{{ stats.people_connected }} <span class="text-base font-normal text-text-muted-light dark:text-text-muted-dark">of {{ stats.people_active }}</span></p>
+        </div>
+    </div>
+
+    <section class="bg-card-light dark:bg-card-dark rounded-lg shadow-md p-6 mb-6">
+        <h2 class="text-xl font-semibold text-gray-900 dark:text-white mb-3">What each role gets</h2>
+        <table class="w-full text-sm">
+            <thead class="text-left text-text-muted-light dark:text-text-muted-dark">
+                <tr><th class="py-2">Role</th><th class="py-2">Tools</th><th class="py-2">Writes</th></tr>
+            </thead>
+            <tbody>
+                <tr class="border-t border-border-light dark:border-border-dark">
+                    <td class="py-2 pr-4 font-medium">Member</td>
+                    <td class="py-2">Own time only: log with preview, timer, own entries, own week</td>
+                    <td class="py-2">Own entries</td>
+                </tr>
+                <tr class="border-t border-border-light dark:border-border-dark">
+                    <td class="py-2 pr-4 font-medium">Admin</td>
+                    <td class="py-2">Everything above, plus team time, clients and projects, draft invoices, expenses, reports. Needs a client with admin scopes: "Register automatically" always gives the member set</td>
+                    <td class="py-2">Yes, except sending</td>
+                </tr>
+            </tbody>
+        </table>
+        <p class="text-sm text-text-muted-light dark:text-text-muted-dark mt-3">No role can send invoices or email, take payments, or change settings through an assistant.</p>
+    </section>
+
+    <section class="bg-card-light dark:bg-card-dark rounded-lg shadow-md p-6 mb-6" data-testid="all-connections">
+        <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
+            <h2 class="text-xl font-semibold text-gray-900 dark:text-white">All connections</h2>
+            <form method="GET" class="flex items-center gap-2 text-sm">
+                <label for="person" class="text-text-muted-light dark:text-text-muted-dark">Person</label>
+                <select id="person" name="person" class="form-input py-1 js-autosubmit">
+                    <option value="">Everyone</option>
+                    {% for uid, name in people %}
+                    <option value="{{ uid }}" {% if person == uid %}selected{% endif %}>{{ name }}</option>
+                    {% endfor %}
+                </select>
+                <noscript><button type="submit" class="btn btn-secondary btn-sm">Filter</button></noscript>
+            </form>
+        </div>
+        {% if connections or tokens %}
+        <table class="w-full text-sm">
+            <thead class="text-left text-text-muted-light dark:text-text-muted-dark">
+                <tr><th class="py-2">Person</th><th class="py-2">App</th><th class="py-2">Role</th><th class="py-2">Last used</th><th></th></tr>
+            </thead>
+            <tbody>
+                {% for c in connections %}
+                <tr class="border-t border-border-light dark:border-border-dark">
+                    <td class="py-2 font-medium">{{ c.user_name }}</td>
+                    <td class="py-2">{{ c.app_name }}</td>
+                    <td class="py-2">{{ 'Admin' if c.is_admin else 'Member' }}</td>
+                    <td class="py-2">{{ c.last_used_at|local_datetime_short if c.last_used_at else 'Never' }}</td>
+                    <td class="py-2 text-right">
+                        <form method="POST" action="{{ url_for('e8_ai_assistants.admin_revoke') }}">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+                            <input type="hidden" name="user_id" value="{{ c.user_id }}"/>
+                            <input type="hidden" name="application_id" value="{{ c.app_id }}"/>
+                            <button type="submit" class="btn btn-secondary btn-sm">Revoke</button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+                {% for t in tokens %}
+                <tr class="border-t border-border-light dark:border-border-dark">
+                    <td class="py-2 font-medium">{{ t.user.display_name if t.user else t.user_id }}</td>
+                    <td class="py-2">Personal token <code>{{ t.token_prefix }}…</code></td>
+                    <td class="py-2">{{ 'Admin' if t.user and t.user.is_admin else 'Member' }}</td>
+                    <td class="py-2">{{ t.last_used_at|local_datetime_short if t.last_used_at else 'Never' }}</td>
+                    <td class="py-2 text-right">
+                        <form method="POST" action="{{ url_for('e8_ai_assistants.admin_revoke') }}">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+                            <input type="hidden" name="api_token_id" value="{{ t.id }}"/>
+                            <button type="submit" class="btn btn-secondary btn-sm">Revoke</button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% else %}
+        <p class="text-sm text-text-muted-light dark:text-text-muted-dark">Nobody has connected an assistant yet.</p>
+        {% endif %}
+    </section>
+
+    <section class="bg-card-light dark:bg-card-dark rounded-lg shadow-md p-6 mb-6">
+        <h2 class="text-xl font-semibold text-gray-900 dark:text-white mb-1">Assistants that can sign in</h2>
+        <p class="text-sm text-text-muted-light dark:text-text-muted-dark mb-3">Apps register themselves when someone connects. Sign-in only returns to these places.</p>
+        <ul class="text-sm grid grid-cols-1 md:grid-cols-2 gap-1">
+            {% for p in allowed_prefixes %}<li><code>{{ p }}</code></li>{% endfor %}
+        </ul>
+    </section>
+</div>
+
+<script nonce="{{ csp_nonce() }}">
+document.querySelectorAll('.js-autosubmit').forEach(function (el) {
+    el.addEventListener('change', function () { el.form.submit(); });
+});
+</script>
+{% endblock %}

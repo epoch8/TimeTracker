@@ -134,6 +134,7 @@
                             </li>
                             <li><a href="{{ url_for('auth.profile') }}" class="tt-chrome-menu-item"><i class="fas fa-user w-4"></i> {{ _('My Profile') }}</a></li>
                             <li><a href="{{ url_for('user.settings') }}" class="tt-chrome-menu-item"><i class="fas fa-cog w-4"></i> {{ _('My Settings') }}</a></li>
+                            {% if has_endpoint('e8_ai_assistants.settings') %}<li><a href="{{ url_for('e8_ai_assistants.settings') }}" class="tt-chrome-menu-item"><i class="fas fa-robot w-4"></i> AI assistants</a></li>{% endif %}
                             <li class="sm:hidden border-t border-border-light dark:border-border-dark"><button type="button" class="tt-chrome-menu-item w-full text-left" onclick="document.getElementById('theme-toggle')?.click()"><i class="fas fa-moon w-4" aria-hidden="true"></i> {{ _('Theme') }}</button></li>
                             <li class="sm:hidden"><a href="{{ url_for('user.settings') }}#language" class="tt-chrome-menu-item"><i class="fas fa-globe w-4" aria-hidden="true"></i> {{ _('Language') }}</a></li>
                             {% if current_user.is_authenticated %}

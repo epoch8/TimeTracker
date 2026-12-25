@@ -414,6 +414,9 @@
                         {% endif %}
                         {% if current_user.is_admin %}
                         <li>{{ nav_sub(url_for('admin.api_tokens'), _('API Tokens'), ep == 'admin.api_tokens') }}</li>
+                        {% if has_endpoint('e8_ai_assistants.admin') %}
+                        <li>{{ nav_sub(url_for('e8_ai_assistants.admin'), 'AI assistants', ep == 'e8_ai_assistants.admin') }}</li>
+                        {% endif %}
                         <li>{{ nav_sub(url_for('webhooks.list_webhooks'), _('Webhooks'), ep.startswith('webhooks.')) }}</li>
                         {% endif %}
                         {% if current_user.is_admin or has_permission('view_audit_logs') %}
