@@ -491,6 +491,13 @@ TimeTracker is a comprehensive, self-hosted time tracking and project management
 - **Buyer** (`client_entities`): client Legal entities card; Bill to + buyer snapshot on PDF
 - Guide: [Legal entities](LEGAL_ENTITIES.md)
 
+#### 45b. **Prepayments**
+- Optional module (`prepayments`): money received in advance and returned, for a client or one project, also in another currency
+- What is left, where the money went and an estimate after the drafts paid from it and unbilled work, on the client page
+- Invoices are paid from it when they are issued; cancelling or crediting an invoice gives the money back
+- The PDF and the email say what was paid from it and what is still due; reports count the money once
+- Guide: [Prepayments](PAYMENT_TRACKING.md#prepayments)
+
 #### 46. **Invoice Status Management**
 - Status workflow (Draft → **Issued** → Sent → Paid / Overdue; Cancelled)
 - Mark as issued; leaving draft via send/payment also marks time billed

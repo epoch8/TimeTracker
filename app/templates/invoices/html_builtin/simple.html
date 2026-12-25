@@ -131,7 +131,13 @@
   {% if discount %}<tr><td class="muted">Discount</td><td>−{{ money(discount) }}</td></tr>{% endif %}
   {% if tax_amount %}<tr><td class="muted">VAT {{ qty(tax_rate) }}%</td><td>{{ money(tax_amount) }}</td></tr>{% endif %}
   {% endif %}
-  <tr class="grand"><td>Total due</td><td>{{ currency }} {{ money(total) }}</td></tr>
+  <tr class="grand"><td>{{ "Total" if prepayment_drawn else "Total due" }}</td><td>{{ currency }} {{ money(total) }}</td></tr>
+  {%- if prepayment_drawn %}
+  {% if already_paid %}<tr><td class="muted">Already paid or credited</td><td>−{{ money(already_paid) }}</td></tr>{% endif %}
+  <tr><td class="muted">Paid from prepayment</td><td>−{{ money(prepayment_drawn) }}</td></tr>
+  <tr class="grand"><td>Amount due</td><td>{{ currency }} {{ money(amount_due) }}</td></tr>
+  <tr><td class="muted">Prepayment left after this invoice</td><td>{{ money(prepayment_left) }}</td></tr>
+  {%- endif %}
   {% for line in rate_lines %}<tr><td class="muted" colspan="2">Exchange rate: {{ line.text }}{% if line.day %} ({{ doc_date(line.day) }}){% endif %}</td></tr>{% endfor %}
 </table>
 

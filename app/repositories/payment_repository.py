@@ -81,12 +81,14 @@ class PaymentRepository(BaseRepository[Payment]):
         group_by: Sequence[Any] = (),
         status: Optional[str] = None,
         user_id: Optional[int] = None,
+        with_prepayments: bool = False,
     ) -> List[Any]:
         """
         Sums of the payments of a period: a row per currency for each value of the group_by columns.
 
         Args:
             user_id: Only payments for projects this user has time entries on
+            with_prepayments: Also what was paid from a prepayment. That money came in earlier, so it is left out
 
         Returns:
             Rows with the group_by columns, currency_code, payment_count, amount, gateway_fee and net_amount
@@ -109,6 +111,9 @@ class PaymentRepository(BaseRepository[Payment]):
 
         if end_date:
             query = query.filter(Payment.payment_date <= end_date)
+
+        if not with_prepayments:
+            query = query.filter(Payment.client_money())
 
         if status:
             query = query.filter(Payment.status == status)

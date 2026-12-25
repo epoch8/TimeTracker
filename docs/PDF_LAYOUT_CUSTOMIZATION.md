@@ -88,6 +88,23 @@ For comprehensive feature documentation, see [Enhanced PDF Editor Features](./PD
 {{ invoice.terms }}                     # Invoice terms
 ```
 
+### Prepayment Variables
+
+For an invoice that is [paid from a prepayment](PAYMENT_TRACKING.md#documents-and-reports). The amounts are those of the day it was issued. HTML templates and email templates have the same variables:
+
+```jinja
+{{ prepayment_drawn }}                  # Paid from the prepayment, 0 without one
+{{ already_paid }}                      # With a prepayment: paid or credited before, else 0
+{{ amount_due }}                        # With a prepayment: what was left to pay, else the total
+{{ prepayment_left }}                   # What was left of the prepayment, 0 without one
+```
+
+A visual layout that does not use `amount_due` gets these lines under its total by itself, and what is below moves down. An HTML template of your own prints only what you put in it, for example:
+
+```jinja
+{% if prepayment_drawn %}Paid from prepayment: {{ money(prepayment_drawn) }}. Amount due: {{ money(amount_due) }}{% endif %}
+```
+
 ### Project Variables
 
 ```jinja

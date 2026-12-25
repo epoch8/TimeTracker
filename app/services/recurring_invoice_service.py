@@ -11,6 +11,7 @@ from app import db
 from app.models import Invoice, InvoiceItem, RecurringInvoice, Settings, TimeEntry
 from app.repositories.recurring_invoice_repository import RecurringInvoiceRepository
 from app.services.invoice_fx_service import InvoiceFx
+from app.services.invoice_prepayment_service import InvoicePrepaymentService
 from app.services.invoice_time_service import InvoiceTimeService
 from app.utils.timezone import now_in_app_timezone
 
@@ -98,6 +99,7 @@ class RecurringInvoiceService:
             self._add_time_entry_items(recurring_invoice, invoice, entries, fx)
 
         invoice.calculate_totals()
+        InvoicePrepaymentService().choose_for_new_draft(invoice)
 
         recurring_invoice.last_generated_at = datetime.utcnow()
         # Advance from the scheduled due date (not issue_date) so late runs

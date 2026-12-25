@@ -110,14 +110,25 @@ def payment_update_error(payment: Payment, amount: Decimal, currency: Optional[s
     return payment_currency_error(payment.invoice, currency)
 
 
-def payment_amount_error(amount: Decimal) -> Optional[str]:
-    """Why ``amount`` cannot be recorded, or None. Rounded it is at least one cent and fits the column."""
+def prepayment_draw_error(payment: Payment) -> Optional[str]:
+    """Why the payment cannot be changed or deleted by hand, or None.
+
+    Such a payment takes money from the client's prepayment, so a change of it would change what is left there.
+    And there is nothing to refund: the client paid the prepayment, not this invoice.
+    """
+    if not payment.is_prepayment_draw:
+        return None
+    return _("This payment was made from the client's prepayment. It cannot be changed, refunded or deleted here.")
+
+
+def payment_amount_error(amount: Decimal, limit: Decimal = MAX_AMOUNT) -> Optional[str]:
+    """Why ``amount`` cannot be recorded, or None. Rounded it is at least one cent and below the ``limit``."""
     if not amount.is_finite():
         return _("Invalid payment amount")
-    rounded = round(max(Decimal("0"), min(amount, MAX_AMOUNT)), 2)
+    rounded = round(max(Decimal("0"), min(amount, limit)), 2)
     if not rounded:
         return _("Payment amount must be greater than zero")
-    return _("The amount is too large") if rounded >= MAX_AMOUNT else None
+    return _("The amount is too large") if rounded >= limit else None
 
 
 class PaymentService:
@@ -355,6 +366,9 @@ class PaymentService:
 
         invoice = payment.invoice
         lock_payment(payment)
+        draw_error = prepayment_draw_error(payment)
+        if draw_error:
+            return {"success": False, "message": draw_error, "error": "prepayment_draw"}
         amount_error = payment_amount_error(kwargs["amount"]) if "amount" in kwargs else None
         if amount_error:
             return {"success": False, "message": amount_error, "error": "invalid_amount"}
@@ -424,6 +438,9 @@ class PaymentService:
 
         invoice = payment.invoice
         lock_payment(payment)
+        draw_error = prepayment_draw_error(payment)
+        if draw_error:
+            return {"success": False, "message": draw_error, "error": "prepayment_draw"}
         rows = self.payment_rows(invoice)
         db.session.delete(payment)
         change = self.apply_payment_change(invoice, rows_before=rows, actor_id=user_id)
@@ -450,16 +467,22 @@ class PaymentService:
 
         Returns:
             dict with 'success' (False: the database saved nothing), the numbers of payments 'changed',
-            'no_permission', 'other_currency' and 'failed', and the messages 'errors' and 'warnings'
+            'no_permission', 'other_currency', 'from_prepayment' and 'failed', and the messages 'errors' and
+            'warnings'
         """
         result: Dict[str, Any] = {"success": True, "errors": [], "warnings": []}
-        result.update(changed=0, no_permission=0, other_currency=0, failed=0)
+        result.update(changed=0, no_permission=0, other_currency=0, from_prepayment=0, failed=0)
         # In the order of the invoices: two bulk actions that hold the same ones must not wait for each other
         payments = self.payment_repo.get_with_invoices(payment_ids)
+        draws = {payment.id for payment in payments if payment.is_prepayment_draw}
         groups = [(invoice, [row.id for row in rows]) for invoice, rows in groupby(payments, attrgetter("invoice"))]
         for invoice, chosen in groups:
             if not is_admin and invoice.created_by != user_id:
                 result["no_permission"] += len(chosen)
+                continue
+            result["from_prepayment"] += len(draws.intersection(chosen))
+            chosen = [payment_id for payment_id in chosen if payment_id not in draws]
+            if not chosen:
                 continue
             try:
                 changed, other_currency, change = self._change_in_savepoint(invoice, chosen, user_id, new_status)

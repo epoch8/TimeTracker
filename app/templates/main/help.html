@@ -431,6 +431,9 @@
                         <li><i class="fas fa-hashtag text-sky-600 mr-2"></i>{{ _('Automatic invoice numbering') }}</li>
                         <li><i class="fas fa-calculator text-green-600 mr-2"></i>{{ _('Tax calculations') }}</li>
                         <li><i class="fas fa-exchange-alt text-sky-600 mr-2"></i>{{ _('Conversion from other currencies (Admin → Exchange rates)') }}</li>
+                        {% if is_module_enabled('prepayments') %}
+                        <li><i class="fas fa-wallet text-primary mr-2"></i>{{ _('Prepayments of clients, recorded on the client page') }}</li>
+                        {% endif %}
                                 </ul>
                             </div>
                 <div class="bg-background-light dark:bg-background-dark/40 p-4 rounded border border-border-light dark:border-border-dark">

@@ -27,6 +27,7 @@ import app as app_module
 from app import db, log_event, track_event
 from app.models import Client, ClientAttachment, Contact, CustomFieldDefinition, Project, Settings, TimeEntry
 from app.services.client_service import ClientService
+from app.services.prepayment_service import PrepaymentService
 from app.utils.db import safe_commit
 from app.utils.email import send_client_portal_password_setup_email
 from app.utils.error_handling import safe_log
@@ -35,6 +36,7 @@ from app.utils.permissions import admin_or_permission_required
 from app.utils.timezone import convert_app_datetime_to_user
 
 _client_service = ClientService()
+_prepayment_service = PrepaymentService()
 
 clients_bp = Blueprint("clients", __name__)
 
@@ -699,6 +701,14 @@ def edit_client(client_id):
                 "clients/edit.html", client=client, custom_field_definitions=custom_field_definitions
             )
 
+        prepaid_hours_error = _prepayment_service.prepaid_hours_error(client, prepaid_hours_monthly)
+        if prepaid_hours_error:
+            flash(prepaid_hours_error, "error")
+            custom_field_definitions = CustomFieldDefinition.get_active_definitions("client")
+            return render_template(
+                "clients/edit.html", client=client, custom_field_definitions=custom_field_definitions
+            )
+
         try:
             prepaid_reset_day = (
                 int(prepaid_reset_day_input) if prepaid_reset_day_input else client.prepaid_reset_day or 1
@@ -1038,6 +1048,10 @@ def delete_client(client_id):
         )
         return redirect(url_for("clients.view_client", client_id=client_id))
 
+    if _prepayment_service.has_prepayment(client_id=client_id):
+        flash(_("Cannot delete client with a prepayment. Archive the client instead."), "error")
+        return redirect(url_for("clients.view_client", client_id=client_id))
+
     client_name = client.name
     client_id_for_log = client.id
 
@@ -1113,6 +1127,11 @@ def bulk_delete_clients():
             if invoice_count > 0:
                 skipped_count += 1
                 errors.append(f"'{client.name}': Has {invoice_count} invoice(s). Please delete all invoices first.")
+                continue
+
+            if _prepayment_service.has_prepayment(client_id=client_id):
+                skipped_count += 1
+                errors.append(_("'%(name)s': Has a prepayment", name=client.name))
                 continue
 
             # Manually delete notifications and preferences to avoid SQLAlchemy update issues

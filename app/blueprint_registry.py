@@ -118,6 +118,7 @@ def register_all_blueprints(app, logger=None):
     from app.routes.payments import payments_bp
     from app.routes.per_diem import per_diem_bp
     from app.routes.permissions import permissions_bp
+    from app.routes.prepayments import prepayments_bp
     from app.routes.projects import projects_bp
     from app.routes.quotes import quotes_bp
     from app.routes.recurring_invoices import recurring_invoices_bp
@@ -290,6 +291,7 @@ def register_all_blueprints(app, logger=None):
     app.register_blueprint(clients_bp)
     app.register_blueprint(client_notes_bp)
     app.register_blueprint(client_entities_bp)
+    app.register_blueprint(prepayments_bp)
     app.register_blueprint(client_portal_bp)
     app.register_blueprint(comments_bp)
     app.register_blueprint(kanban_bp)

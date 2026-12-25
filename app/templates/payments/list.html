@@ -25,6 +25,9 @@
         <div class="bg-card-light dark:bg-card-dark p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm">
             <h3 class="text-sm font-medium text-gray-500 dark:text-gray-400">{{ _('Total Payments') }}</h3>
             <p class="text-2xl font-bold text-gray-900 dark:text-gray-100 mt-2">{{ summary.total_payments }}</p>
+            {% with draws = payments|selectattr('is_prepayment_draw')|list|length %}
+            {% if draws %}<p class="text-sm text-gray-500 dark:text-gray-400 mt-1">{{ _('%(count)s from prepayments not counted', count=draws) }}</p>{% endif %}
+            {% endwith %}
         </div>
         <div class="bg-card-light dark:bg-card-dark p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm">
             <h3 class="text-sm font-medium text-gray-500 dark:text-gray-400">{{ _('Total Amount') }}</h3>
@@ -160,7 +163,7 @@
                                 {% endif %}
                             </td>
                             <td class="p-4" data-label="{{ _('Date') }}">{{ payment.payment_date|format_date if payment.payment_date else '—' }}</td>
-                            <td class="p-4" data-label="{{ _('Method') }}">{{ payment.method or '—' }}</td>
+                            <td class="p-4" data-label="{{ _('Method') }}">{{ _('From prepayment') if payment.is_prepayment_draw else (payment.method or '—') }}</td>
                             <td class="p-4" data-label="{{ _('Status') }}">
                                 {% if payment.status == 'completed' %}
                                 <span class="px-2 py-1 rounded-full text-xs font-medium whitespace-nowrap bg-green-100 text-green-800 dark:bg-green-800 dark:text-green-100">Completed</span>
@@ -172,7 +175,7 @@
                                 {% elif payment.status == 'failed' %}
                                 <span class="px-2 py-1 rounded-full text-xs font-medium whitespace-nowrap bg-red-100 text-red-800 dark:bg-red-800 dark:text-red-100">Failed</span>
                                 {% elif payment.status == 'refunded' %}
-                                <span class="px-2 py-1 rounded-full text-xs font-medium whitespace-nowrap bg-gray-100 text-gray-800 dark:bg-gray-600 dark:text-gray-100">Refunded</span>
+                                <span class="px-2 py-1 rounded-full text-xs font-medium whitespace-nowrap bg-gray-100 text-gray-800 dark:bg-gray-600 dark:text-gray-100">{{ _('Returned to prepayment') if payment.is_prepayment_draw else 'Refunded' }}</span>
                                 {% else %}
                                 <span class="px-2 py-1 rounded-full text-xs font-medium whitespace-nowrap bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200">{{ payment.status|title }}</span>
                                 {% endif %}

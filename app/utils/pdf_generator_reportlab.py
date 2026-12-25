@@ -993,6 +993,10 @@ class ReportLabTemplateRenderer:
             settings = ctx.get("settings") or getattr(self, "settings", None) or Settings.get_settings()
             invoice = ctx.get("invoice") or getattr(self, "invoice", None)
             amount = getattr(invoice, "total_amount", 0) if invoice is not None else 0
+            if ctx.get("prepayment_drawn"):
+                amount = ctx["amount_due"]
+                if not amount:
+                    return ""
             remittance = getattr(invoice, "invoice_number", "") if invoice is not None else ""
             return build_epc_sepa_qr_payload(
                 name=(getattr(settings, "company_name", None) or "").strip(),

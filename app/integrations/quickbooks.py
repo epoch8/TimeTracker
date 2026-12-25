@@ -841,6 +841,8 @@ class QuickBooksConnector(BaseConnector):
         if not customer_qb_id:
             return None
         amount = float(getattr(invoice, "total_amount", None) or getattr(invoice, "total", None) or 0)
+        # What was paid from a prepayment is not a new payment of the client
+        amount = round(amount - float(invoice.prepaid_amount), 2)
         if amount <= 0:
             return None
         payload = {

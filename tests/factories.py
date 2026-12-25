@@ -18,6 +18,8 @@ from app.models import (
     Invoice,
     InvoiceItem,
     Payment,
+    Prepayment,
+    PrepaymentReceipt,
     Project,
     RecurringInvoice,
     Task,
@@ -162,6 +164,23 @@ class PaymentFactory(_SessionFactory):
     reference = factory.Sequence(lambda n: f"PAY-REF-{n:04d}")
     status = "completed"
     received_by = factory.LazyAttribute(lambda _: UserFactory().id)
+
+
+class PrepaymentFactory(_SessionFactory):
+    """Money that a client paid in advance: ``amount`` is what was received for it today."""
+
+    class Meta:
+        model = Prepayment
+
+    class Params:
+        amount = Decimal("12000.00")
+
+    client = factory.SubFactory(ClientFactory)
+    project = None  # for all projects of the client
+    currency_code = "USD"
+    receipts = factory.LazyAttribute(
+        lambda o: [PrepaymentReceipt(received_on=_dt.date.today(), amount=Decimal(o.amount))]
+    )
 
 
 class ExpenseCategoryFactory(_SessionFactory):

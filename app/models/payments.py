@@ -1,6 +1,7 @@
 from datetime import date as _date
 from datetime import datetime
 from decimal import Decimal
+from typing import Any
 
 from app import db
 
@@ -26,6 +27,11 @@ class Payment(db.Model):
     gateway_fee = db.Column(db.Numeric(10, 2), nullable=True)  # Transaction fees
     net_amount = db.Column(db.Numeric(10, 2), nullable=True)  # Amount after fees
 
+    # The client's prepayment that the invoice is paid from. Empty: the client paid the invoice itself
+    prepayment_id = db.Column(
+        db.Integer, db.ForeignKey("prepayments.id", name="fk_payments_prepayment_id"), nullable=True, index=True
+    )
+
     # Metadata
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
@@ -35,6 +41,19 @@ class Payment(db.Model):
 
     def __repr__(self):
         return f"<Payment {self.amount} {self.currency or 'EUR'} for invoice {self.invoice_id}>"
+
+    @property
+    def is_prepayment_draw(self) -> bool:
+        """True when the invoice is paid from the client's prepayment: no new money came in."""
+        return self.prepayment_id is not None
+
+    @classmethod
+    def client_money(cls) -> Any:
+        """Condition for a query of the money that clients paid for invoices, without payments from a prepayment.
+
+        The money of a prepayment came in earlier, as a ``PrepaymentReceipt``.
+        """
+        return cls.prepayment_id.is_(None)
 
     @property
     def currency_code(self) -> str:
@@ -53,6 +72,7 @@ class Payment(db.Model):
         return {
             "id": self.id,
             "invoice_id": self.invoice_id,
+            "prepayment_id": self.prepayment_id,
             "amount": float(self.amount),
             "currency": self.currency,
             "payment_date": self.payment_date.isoformat() if self.payment_date else None,

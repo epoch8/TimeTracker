@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% from "components/ui.html" import form_group, form_select, page_header %}
+
+{% set refund = kind == 'refund' %}
+{% if receipt %}{% set title = _('Edit refund') if refund else _('Edit money received') %}
+{% elif refund %}{% set title = _('Record refund') %}
+{% elif prepayment %}{% set title = _('Record money received') %}
+{% else %}{% set title = _('Record prepayment') %}{% endif %}
+{% macro error_of(field) %}{% if refusal and refusal.field == field and refusal.error != 'check_rate' %}{{ refusal.message }}{% endif %}{% endmacro %}
+
+{% block title %}{{ title }} - {{ app_name }}{% endblock %}
+
+{% block content %}
+{% set client_url = url_for('clients.view_client', client_id=client.id) %}
+{{ page_header(
+    'fas fa-wallet',
+    title,
+    subtitle_text='%s · %s · %s' % (client.name, project.name if project else _('All projects'), currency),
+    breadcrumbs=[{'text': _('Clients'), 'url': url_for('clients.list_clients')}, {'text': client.name, 'url': client_url}, {'text': title}]
+) }}
+
+<form method="POST" class="max-w-3xl bg-card-light dark:bg-card-dark p-4 sm:p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% if data.day_rate %}<input type="hidden" name="day_rate" value="{{ data.day_rate }}">{% endif %}
+    {% if refusal and (not refusal.field or refusal.error == 'check_rate') %}
+    <div role="alert" class="mb-4 p-4 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 text-sm text-amber-800 dark:text-amber-200">{{ refusal.message }}</div>
+    {% endif %}
+
+    {% set help = _('Up to %(amount)s can be returned', amount=(returnable|format_money) ~ ' ' ~ currency) if returnable is not none else none %}
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        {{ form_group('received_on', _('Date'), type='date', value=data.received_on or '', required=True, max=today, error=error_of('received_on')|trim) }}
+        {{ form_group('amount', _('Amount, %(currency)s', currency=currency), type='number', value=data.amount, min='0.01', step='0.01', autocomplete='off', help_text=help, error=error_of('amount')|trim) }}
+    </div>
+
+    <details class="mt-4 rounded-lg border border-border-light dark:border-border-dark p-4" {% if data.original_amount or data.original_currency or data.rate %}open{% endif %}>
+        <summary class="cursor-pointer font-medium">{{ _('The money was in another currency') }}</summary>
+        <p class="mt-2 mb-4 text-sm text-text-muted-light dark:text-text-muted-dark">{{ _('Enter the rate, or the amount in %(currency)s above: the other one is calculated. Without both, the rate of the day is looked up.', currency=currency) }}</p>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {{ form_group('original_amount', _('Amount returned') if refund else _('Amount received'), type='number', value=data.original_amount, min='0.01', step='0.01', autocomplete='off', error=error_of('original_amount')|trim) }}
+            {{ form_select('original_currency', _('Currency of the money'), currencies, selected=data.original_currency, error=error_of('original_currency')|trim) }}
+        </div>
+        {% set rate_error = (error_of('rate')|trim) or (error_of('rate_base')|trim) %}
+        <fieldset class="mt-4">
+            <legend class="form-label">{{ _('Rate') }}</legend>
+            <div class="flex items-center gap-2">
+                <span>1</span>
+                <select id="rate_base" name="rate_base" class="form-input w-auto min-w-0" aria-label="{{ _('Currency of which one unit is meant') }}" aria-describedby="rate-help">
+                    <option value="">-</option>
+                    <option value="{{ currency }}" {% if data.rate_base == currency %}selected{% endif %}>{{ currency }}</option>
+                    <option value="original" {% if data.rate_base and data.rate_base != currency %}selected{% endif %}>{{ data.original_currency or _('Other') }}</option>
+                </select>
+                <span>=</span>
+                <input type="number" id="rate" name="rate" value="{{ data.rate }}" min="0" step="any" autocomplete="off" class="form-input flex-1 min-w-0 {% if rate_error %}border-red-500{% endif %}" aria-label="{{ _('Rate') }}" aria-describedby="rate-help{% if rate_error %} rate-error{% endif %}" {% if rate_error %}aria-invalid="true"{% endif %}>
+                <span id="rateQuote">{% if data.rate_base == currency %}{{ data.original_currency }}{% elif data.rate_base %}{{ currency }}{% endif %}</span>
+            </div>
+            {% if rate_error %}<p id="rate-error" class="mt-1.5 text-sm text-red-600 dark:text-red-400" role="alert">{{ rate_error }}</p>{% endif %}
+            <p id="rate-help" class="mt-1.5 text-xs text-text-muted-light dark:text-text-muted-dark">{{ _('For 1 USD = 2.5857 GEL choose USD and enter 2.5857.') }}</p>
+        </fieldset>
+    </details>
+
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-4">
+        {% if payers %}
+        {{ form_select('client_entity_id', _('Returned to') if refund else _('Paid by'), payers, selected=data.client_entity_id, error=error_of('client_entity_id')|trim) }}
+        {% endif %}
+        {% if receivers %}
+        {{ form_select('billing_entity_id', _('Returned by') if refund else _('Received by'), receivers, selected=data.billing_entity_id, error=error_of('billing_entity_id')|trim) }}
+        {% endif %}
+        {{ form_group('reference', _('Reference'), value=data.reference, attrs='maxlength="100"', autocomplete='off', help_text=_('For example the number of the bank transfer')) }}
+        <div class="sm:col-span-2">
+            <label for="note" class="form-label">{{ _('Internal note') }}</label>
+            <textarea id="note" name="note" rows="2" class="form-input">{{ data.note }}</textarea>
+        </div>
+    </div>
+
+    <div class="flex flex-wrap gap-2 mt-6">
+        <button type="submit" class="btn btn-primary">{{ _('Save') }}</button>
+        {% if confirmation %}<button type="submit" name="confirm" value="{{ confirmation }}" class="btn btn-secondary">{{ _('Save anyway') }}</button>{% endif %}
+        <a href="{{ client_url }}" class="btn btn-secondary">{{ _('Cancel') }}</a>
+        {% if receipt %}<button type="submit" form="deleteReceipt" class="btn btn-danger sm:ml-auto">{{ _('Delete') }}</button>{% endif %}
+    </div>
+</form>
+
+{% if receipt %}
+<form method="POST" id="deleteReceipt" action="{{ url_for('prepayments.delete_receipt', client_id=client.id, prepayment_id=prepayment.id, receipt_id=receipt.id) }}" data-confirm="{{ _('Delete this record? Do it only when it was entered by mistake.') }}" data-confirm-title="{{ _('Delete') }}" data-confirm-ok="{{ _('Delete') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+</form>
+{% endif %}
+
+<script nonce="{{ csp_nonce() }}">
+// Name both currencies of the rate as they are chosen
+(function () {
+    const original = document.getElementById('original_currency');
+    const base = document.getElementById('rate_base');
+    const quote = document.getElementById('rateQuote');
+    function show() {
+        base.querySelector('option[value="original"]').textContent = original.value || {{ _('Other')|tojson }};
+        quote.textContent = !base.value ? '' : base.value === 'original' ? {{ currency|tojson }} : original.value;
+    }
+    original.addEventListener('change', show);
+    base.addEventListener('change', show);
+})();
+</script>
+{% endblock %}

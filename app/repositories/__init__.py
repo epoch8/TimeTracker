@@ -9,6 +9,7 @@ from .comment_repository import CommentRepository
 from .expense_repository import ExpenseRepository
 from .invoice_repository import InvoiceRepository
 from .payment_repository import PaymentRepository
+from .prepayment_repository import PrepaymentRepository
 from .project_repository import ProjectRepository
 from .recurring_invoice_repository import RecurringInvoiceRepository
 from .task_repository import TaskRepository
@@ -24,6 +25,7 @@ __all__ = [
     "TaskRepository",
     "ExpenseRepository",
     "PaymentRepository",
+    "PrepaymentRepository",
     "CommentRepository",
     "RecurringInvoiceRepository",
 ]

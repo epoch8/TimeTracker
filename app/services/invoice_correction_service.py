@@ -18,7 +18,7 @@ from typing import Dict, List, Optional, Tuple
 from app import db
 from app.models import Invoice, InvoiceItem, InvoiceTimeLink
 
-# An invoice that may be corrected: issued and not yet paid or cancelled
+# An invoice that may be corrected: issued and not yet paid or cancelled (or paid from a prepayment, ``can_correct``)
 CORRECTABLE_STATUSES = ("issued", "sent", "overdue")
 
 AUDIT_ENTITY = "Invoice"
@@ -67,19 +67,29 @@ class InvoiceCorrectionService:
     # ------------------------------------------------------------------
     @staticmethod
     def can_correct(invoice: Invoice) -> bool:
-        """The status allows a correction (the Correct menu is shown)."""
+        """The status allows a correction (the Correct menu is shown).
+
+        An invoice paid in full from the client's prepayment too: the client paid nothing for the invoice itself,
+        and cancelling gives the money back. Not with a credit note: the new draft would take its amount again.
+        """
+        if invoice.status == "paid":
+            from_prepayment = invoice.prepayment_id and invoice.amount_paid and not invoice.client_paid_amount
+            return bool(from_prepayment) and not invoice.issued_credits_total
         return (invoice.status or "draft") in CORRECTABLE_STATUSES
 
     @staticmethod
     def has_payments(invoice: Invoice) -> bool:
-        """Money was received on the invoice: it can only be credited, not cancelled or reissued."""
+        """The client paid the invoice: it can only be credited, not cancelled or reissued.
+
+        What was taken from a prepayment does not count: cancelling gives it back.
+        """
         from app.models.payments import Payment
 
-        if Decimal(str(invoice.amount_paid or 0)) > 0:
+        if Decimal(str(invoice.client_paid_amount or 0)) > 0:
             return True
         if invoice.id is None:
             return False
-        return invoice.payments.filter(Payment.status == "completed").first() is not None
+        return invoice.payments.filter(Payment.status == "completed", Payment.client_money()).first() is not None
 
     @staticmethod
     def reissue_of(invoice: Invoice) -> Optional[Dict]:
@@ -231,6 +241,9 @@ class InvoiceCorrectionService:
             raise InvoiceCorrectionError(result.get("message") or "Could not cancel the invoice")
 
     def _require(self, invoice: Invoice, reason: Optional[str]) -> str:
+        from app.services.payment_service import lock_invoice
+
+        lock_invoice(invoice)  # corrected twice or paid at the same moment, the second request sees the first
         if not self.can_correct(invoice):
             raise InvoiceNotCorrectableError(invoice)
         if self.has_payments(invoice):
@@ -339,6 +352,7 @@ class InvoiceCorrectionService:
         draft.fx_rates = invoice.fx_rates
         draft.period_start = invoice.period_start
         draft.period_end = invoice.period_end
+        draft.prepayment_id = invoice.prepayment_id  # paid from it again when the reissue is issued
         # The same PDF template and version, so the reissue prints like the invoice it replaces
         draft.pdf_template_ref = invoice.pdf_template_ref
         draft.pdf_template_version_id = invoice.pdf_template_version_id

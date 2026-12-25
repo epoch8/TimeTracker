@@ -15,7 +15,7 @@ from app.utils.api_responses import error_response, validation_error_response
 api_v1_payments_bp = Blueprint("api_v1_payments", __name__, url_prefix="/api/v1")
 
 # Any other refusal is 400
-ERROR_STATUS_CODES = {"invoice_cancelled": 409, "currency_mismatch": 409, "database_error": 500}
+ERROR_STATUS_CODES = {"invoice_cancelled": 409, "currency_mismatch": 409, "prepayment_draw": 409, "database_error": 500}
 
 
 def _load_payment_for_api(payment_id: int):

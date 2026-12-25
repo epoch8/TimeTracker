@@ -389,9 +389,14 @@ def generate_recurring_invoices():
                         try:
                             from app.utils.email import send_invoice_email
 
-                            send_invoice_email(invoice, invoice.client_email, sender_user=recurring.creator)
-                            emails_sent += 1
-                            logger.info(f"Auto-sent invoice {invoice.invoice_number} to {invoice.client_email}")
+                            sent, _email, problem = send_invoice_email(
+                                invoice, invoice.client_email, sender_user=recurring.creator
+                            )
+                            if sent:
+                                emails_sent += 1
+                                logger.info(f"Auto-sent invoice {invoice.invoice_number} to {invoice.client_email}")
+                            else:
+                                logger.error(f"Failed to auto-send invoice {invoice.invoice_number}: {problem}")
                         except Exception as e:
                             logger.error(f"Failed to auto-send invoice {invoice.invoice_number}: {e}")
                 else:

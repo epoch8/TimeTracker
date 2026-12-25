@@ -1032,7 +1032,7 @@ msgstr ""
 #: app/routes/billing_entities.py:221 app/routes/client_entities.py:114
 #: app/templates/billing_entities/index.html:89
 #: app/templates/client_entities/edit.html:63
-msgid "Used on invoices, archive it instead"
+msgid "Used on invoices or prepayments, archive it instead"
 msgstr ""
 
 #: app/routes/billing_entities.py:225 app/routes/client_entities.py:118
@@ -29638,6 +29638,10 @@ msgstr ""
 msgid "Conversion from other currencies (Admin → Exchange rates)"
 msgstr "Conversion from other currencies (Admin → Exchange rates)"
 
+#: app/templates/main/help.html:435
+msgid "Prepayments of clients, recorded on the client page"
+msgstr "Prepayments of clients, recorded on the client page"
+
 #: app/templates/main/help.html:436
 msgid "Time Integration"
 msgstr ""
@@ -38482,12 +38486,12 @@ msgstr "Currency must be a known code of three letters, for example USD."
 
 #: app/services/project_currency_service.py:60
 #, python-format
-msgid "This project already has hours or documents, so its currency (%(currency)s) cannot be changed. Create a new project for work in another currency."
-msgstr "This project already has hours or documents, so its currency (%(currency)s) cannot be changed. Create a new project for work in another currency."
+msgid "This project already has hours, documents or a prepayment, so its currency (%(currency)s) cannot be changed. Create a new project for work in another currency."
+msgstr "This project already has hours, documents or a prepayment, so its currency (%(currency)s) cannot be changed. Create a new project for work in another currency."
 
 #: app/services/project_currency_service.py:87
-msgid "This client already has hours or documents, so its currency cannot be changed. Set the currency on the project instead."
-msgstr "This client already has hours or documents, so its currency cannot be changed. Set the currency on the project instead."
+msgid "This client already has hours, documents or a prepayment, so its currency cannot be changed. Set the currency on the project instead."
+msgstr "This client already has hours, documents or a prepayment, so its currency cannot be changed. Set the currency on the project instead."
 
 #: app/services/project_currency_service.py:125
 #, python-format
@@ -38551,6 +38555,585 @@ msgstr "It is not saved: the bank may still publish one for the day you asked fo
 #: app/templates/analytics/dashboard_improved.html:232
 msgid "Not in the chart"
 msgstr "Not in the chart"
+
+#: app/services/prepayment_service.py:222
+msgid "A client has prepaid money for this project, so it cannot be moved to another client."
+msgstr "A client has prepaid money for this project, so it cannot be moved to another client."
+
+#: app/services/prepayment_service.py:232
+msgid "This client has a prepayment with money left. Use either prepaid hours or a prepayment."
+msgstr "This client has a prepayment with money left. Use either prepaid hours or a prepayment."
+
+#: app/services/prepayment_service.py:286
+msgid "The same amount is already recorded for this day. Is this another one?"
+msgstr "The same amount is already recorded for this day. Is this another one?"
+
+#: app/services/prepayment_service.py:413
+#, python-format
+msgid "The record is saved: %(amount)s"
+msgstr "The record is saved: %(amount)s"
+
+#: app/services/prepayment_service.py:326
+msgid "The record is deleted."
+msgstr "The record is deleted."
+
+#: app/services/prepayment_service.py:334
+msgid "Somebody has just deleted this record."
+msgstr "Somebody has just deleted this record."
+
+#: app/services/prepayment_service.py:342
+#, python-format
+msgid "Only %(left)s is left in this prepayment, it cannot go below zero."
+msgstr "Only %(left)s is left in this prepayment, it cannot go below zero."
+
+#: app/services/prepayment_service.py:353
+#: app/templates/prepayments/_client_card.html:65
+msgid "This client has prepaid hours every month. Set them to 0 to record a prepayment."
+msgstr "This client has prepaid hours every month. Set them to 0 to record a prepayment."
+
+#: app/services/prepayment_service.py:249
+msgid "The client has this prepayment already. Add the money to it."
+msgstr "The client has this prepayment already. Add the money to it."
+
+#: app/services/prepayment_service.py:375
+msgid "Enter a date that is not in the future."
+msgstr "Enter a date that is not in the future."
+
+#: app/services/prepayment_service.py:378
+#: app/services/prepayment_service.py:380
+msgid "Selected legal entity not found"
+msgstr "Selected legal entity not found"
+
+#: app/services/prepayment_service.py:401
+msgid "Choose the currency in which the money came."
+msgstr "Choose the currency in which the money came."
+
+#: app/services/prepayment_service.py:433
+#: app/services/prepayment_service.py:468
+msgid "Check the amounts and the rate: they do not fit together."
+msgstr "Check the amounts and the rate: they do not fit together."
+
+#: app/services/prepayment_service.py:424
+msgid "Choose for which currency the rate is: one unit of it costs so much."
+msgstr "Choose for which currency the rate is: one unit of it costs so much."
+
+#: app/services/prepayment_service.py:439
+#, python-format
+msgid "At this rate it is %(amount)s. Correct the rate or the amount, or leave the amount empty."
+msgstr "At this rate it is %(amount)s. Correct the rate or the amount, or leave the amount empty."
+
+#: app/services/prepayment_service.py:462
+#, python-format
+msgid "No rate of this day is known. Enter it, or the amount in %(currency)s."
+msgstr "No rate of this day is known. Enter it, or the amount in %(currency)s."
+
+#: app/services/prepayment_service.py:504
+#, python-format
+msgid "%(amount)s (%(original)s at %(rate)s)"
+msgstr "%(amount)s (%(original)s at %(rate)s)"
+
+#: app/services/prepayment_service.py:510
+#, python-format
+msgid "Money returned to the client: %(amount)s"
+msgstr "Money returned to the client: %(amount)s"
+
+#: app/services/prepayment_service.py:511
+#, python-format
+msgid "Money received: %(amount)s"
+msgstr "Money received: %(amount)s"
+
+#: app/routes/prepayments.py:77
+msgid "Not specified"
+msgstr "Not specified"
+
+#: app/routes/prepayments.py:118
+msgid "Could not save the prepayment"
+msgstr "Could not save the prepayment"
+
+#: app/templates/prepayments/_client_card.html:6
+msgid "Prepayment"
+msgstr "Prepayment"
+
+#: app/templates/prepayments/_client_card.html:7
+msgid "Money received in advance. New invoices for work are paid from it when they are issued; with expenses, costs or goods you decide on the draft."
+msgstr "Money received in advance. New invoices for work are paid from it when they are issued; with expenses, costs or goods you decide on the draft."
+
+#: app/templates/prepayments/_client_card.html:15
+msgid "Returned to the client"
+msgstr "Returned to the client"
+
+#: app/templates/prepayments/_client_card.html:15
+msgid "Paid for invoices"
+msgstr "Paid for invoices"
+
+#: app/templates/prepayments/_client_card.html:22
+msgid "Left for the client"
+msgstr "Left for the client"
+
+#: app/templates/prepayments/_client_card.html:21
+msgid "After unbilled work (estimate)"
+msgstr "After unbilled work (estimate)"
+
+#: app/templates/prepayments/_client_card.html:28
+#, python-format
+msgid "Not included: %(hours)s h at a rate in %(currency)s"
+msgstr "Not included: %(hours)s h at a rate in %(currency)s"
+
+#: app/templates/prepayments/_client_card.html:31
+#, python-format
+msgid "Not included: %(hours)s h without a rate"
+msgstr "Not included: %(hours)s h without a rate"
+
+#: app/templates/prepayments/_client_card.html:47
+msgid "Returned"
+msgstr "Returned"
+
+#: app/templates/prepayments/_client_card.html:52
+#, python-format
+msgid "%(original)s at %(rate)s"
+msgstr "%(original)s at %(rate)s"
+
+#: app/templates/prepayments/_client_card.html:96
+msgid "Another prepayment can be started when the money that the client has prepaid is used up or returned."
+msgstr "Another prepayment can be started when the money that the client has prepaid is used up or returned."
+
+#: app/templates/prepayments/form.html:29
+#, python-format
+msgid "Up to %(amount)s can be returned"
+msgstr "Up to %(amount)s can be returned"
+
+#: app/templates/prepayments/_client_card.html:68
+msgid "New prepayment for"
+msgstr "New prepayment for"
+
+#: app/templates/prepayments/_client_card.html:74
+#: app/templates/prepayments/form.html:8
+msgid "Record prepayment"
+msgstr "Record prepayment"
+
+#: app/templates/prepayments/_client_card.html:77
+msgid "To record a prepayment, first set the currency of the client or of its project."
+msgstr "To record a prepayment, first set the currency of the client or of its project."
+
+#: app/templates/prepayments/_client_card.html:78
+msgid "Edit client"
+msgstr "Edit client"
+
+#: app/templates/prepayments/form.html:35
+msgid "The money was in another currency"
+msgstr "The money was in another currency"
+
+#: app/templates/prepayments/form.html:36
+#, python-format
+msgid "Enter the rate, or the amount in %(currency)s above: the other one is calculated. Without both, the rate of the day is looked up."
+msgstr "Enter the rate, or the amount in %(currency)s above: the other one is calculated. Without both, the rate of the day is looked up."
+
+#: app/templates/prepayments/form.html:38
+msgid "Amount returned"
+msgstr "Amount returned"
+
+#: app/templates/prepayments/form.html:38
+msgid "Amount received"
+msgstr "Amount received"
+
+#: app/templates/prepayments/form.html:56
+msgid "For 1 USD = 2.5857 GEL choose USD and enter 2.5857."
+msgstr "For 1 USD = 2.5857 GEL choose USD and enter 2.5857."
+
+#: app/templates/prepayments/form.html:62
+msgid "Returned to"
+msgstr "Returned to"
+
+#: app/templates/prepayments/form.html:65
+msgid "Returned by"
+msgstr "Returned by"
+
+#: app/templates/prepayments/form.html:65
+msgid "Received by"
+msgstr "Received by"
+
+#: app/templates/prepayments/form.html:67
+msgid "For example the number of the bank transfer"
+msgstr "For example the number of the bank transfer"
+
+#: app/templates/prepayments/form.html:69
+msgid "Internal note"
+msgstr "Internal note"
+
+#: app/templates/prepayments/form.html:83
+msgid "Delete this record? Do it only when it was entered by mistake."
+msgstr "Delete this record? Do it only when it was entered by mistake."
+
+#: app/services/prepayment_service.py:108
+msgid "Enter the amount."
+msgstr "Enter the amount."
+
+#: app/services/prepayment_service.py:496
+#, python-format
+msgid "Check and save: at %(rate)s, %(original)s is %(amount)s."
+msgstr "Check and save: at %(rate)s, %(original)s is %(amount)s."
+
+#: app/templates/prepayments/form.html:5
+msgid "Edit refund"
+msgstr "Edit refund"
+
+#: app/templates/prepayments/form.html:5
+msgid "Edit money received"
+msgstr "Edit money received"
+
+#: app/templates/prepayments/_client_card.html:37
+#: app/templates/prepayments/form.html:6
+msgid "Record refund"
+msgstr "Record refund"
+
+#: app/templates/prepayments/_client_card.html:35
+#: app/templates/prepayments/form.html:7
+msgid "Record money received"
+msgstr "Record money received"
+
+#: app/templates/prepayments/form.html:39
+msgid "Currency of the money"
+msgstr "Currency of the money"
+
+#: app/templates/prepayments/form.html:46
+msgid "Currency of which one unit is meant"
+msgstr "Currency of which one unit is meant"
+
+#: app/templates/prepayments/_client_card.html:49
+#, python-format
+msgid "Edit the record of %(day)s"
+msgstr "Edit the record of %(day)s"
+
+#: app/services/payment_service.py:121
+msgid "This payment was made from the client's prepayment. It cannot be changed, refunded or deleted here."
+msgstr "This payment was made from the client's prepayment. It cannot be changed, refunded or deleted here."
+
+#: app/routes/payments.py:69
+#, python-format
+msgid "Skipped %(num)d payment made from a prepayment"
+msgid_plural "Skipped %(num)d payments made from a prepayment"
+msgstr[0] "Skipped %(num)d payment made from a prepayment"
+msgstr[1] "Skipped %(num)d payments made from a prepayment"
+
+#: app/utils/invoice_prepayment.py:39
+msgid "Already paid or credited"
+msgstr "Already paid or credited"
+
+#: app/utils/invoice_prepayment.py:35
+msgid "Paid from prepayment"
+msgstr "Paid from prepayment"
+
+#: app/utils/invoice_prepayment.py:36
+msgid "Amount due"
+msgstr "Amount due"
+
+#: app/utils/invoice_prepayment.py:37
+msgid "Prepayment left after this invoice"
+msgstr "Prepayment left after this invoice"
+
+#: app/templates/email/invoice.html:105 app/utils/email.py:852
+msgid "There is nothing to pay for this invoice."
+msgstr "There is nothing to pay for this invoice."
+
+#: app/templates/email/invoice.html:105
+msgid "Please remit payment by the due date."
+msgstr "Please remit payment by the due date."
+
+#: app/templates/payments/list.html:153
+#: app/templates/payments/view.html:34
+msgid "From prepayment"
+msgstr "From prepayment"
+
+#: app/templates/payments/list.html:29
+#, python-format
+msgid "%(count)s from prepayments not counted"
+msgstr "%(count)s from prepayments not counted"
+
+#: app/templates/reports/index.html:73
+msgid "Prepayments received"
+msgstr "Prepayments received"
+
+#: app/templates/reports/index.html:74
+msgid "Last 30 days, less money returned"
+msgstr "Last 30 days, less money returned"
+
+#: app/services/prepayment_service.py:364
+#, python-format
+msgid "This client has another prepayment in %(currency)s with money left. Use it up or return it first. If it is not on the page of the client, it is for a project that you cannot open."
+msgstr "This client has another prepayment in %(currency)s with money left. Use it up or return it first. If it is not on the page of the client, it is for a project that you cannot open."
+
+#: app/services/prepayment_service.py:488
+#, python-format
+msgid "Check and save: the rate of %(day)s is %(rate)s, so %(original)s is %(amount)s."
+msgstr "Check and save: the rate of %(day)s is %(rate)s, so %(original)s is %(amount)s."
+
+#: app/routes/clients.py:1052
+msgid "Cannot delete client with a prepayment. Archive the client instead."
+msgstr "Cannot delete client with a prepayment. Archive the client instead."
+
+#: app/routes/clients.py:1134 app/routes/projects.py:1411
+#, python-format
+msgid "'%(name)s': Has a prepayment"
+msgstr "'%(name)s': Has a prepayment"
+
+#: app/routes/projects.py:1342
+msgid "Cannot delete project with a prepayment. Archive the project instead."
+msgstr "Cannot delete project with a prepayment. Archive the project instead."
+
+#: app/routes/invoices.py:1823
+#: app/services/invoice_prepayment_service.py:251
+#, python-format
+msgid "%(amount)s is paid from the prepayment."
+msgstr "%(amount)s is paid from the prepayment."
+
+#: app/routes/invoices.py:2118
+#, python-format
+msgid "Not changed: %(invoices)s"
+msgstr "Not changed: %(invoices)s"
+
+#: app/templates/invoices/_draft_before_issue.html:14
+#, python-format
+msgid "A prepayment of %(amount)s %(currency)s is available. Choose %(currency)s as the currency to pay this invoice from it."
+msgstr "A prepayment of %(amount)s %(currency)s is available. Choose %(currency)s as the currency to pay this invoice from it."
+
+#: app/templates/invoices/_draft_before_issue.html:14
+#, python-format
+msgid "The client has a prepayment in %(currency)s. Choose %(currency)s as the currency to pay this invoice from it."
+msgstr "The client has a prepayment in %(currency)s. Choose %(currency)s as the currency to pay this invoice from it."
+
+#: app/templates/invoices/_draft_before_issue.html:15
+msgid "Go to step 1"
+msgstr "Go to step 1"
+
+#: app/templates/invoices/_draft_before_issue.html:20
+msgid "The PDF template of this invoice shows the total, but not what is paid from the prepayment. Look at the PDF before you send it."
+msgstr "The PDF template of this invoice shows the total, but not what is paid from the prepayment. Look at the PDF before you send it."
+
+#: app/templates/invoices/view.html:185
+msgid "Issued, not sent: the email failed"
+msgstr "Issued, not sent: the email failed"
+
+#: app/templates/invoices/view.html:383
+#: app/templates/invoices/_draft_prepayment.html:26
+msgid "Pay from prepayment"
+msgstr "Pay from prepayment"
+
+#: app/templates/invoices/view.html:388
+msgid "The money goes back to the prepayment and the client owes this invoice again. If the client has the PDF already, send it again."
+msgstr "The money goes back to the prepayment and the client owes this invoice again. If the client has the PDF already, send it again."
+
+#: app/templates/invoices/view.html:390
+msgid "Return to prepayment"
+msgstr "Return to prepayment"
+
+#: app/templates/invoices/view.html:472
+msgid "Returned to prepayment"
+msgstr "Returned to prepayment"
+
+#: app/services/invoice_prepayment_service.py:74
+msgid "The prepayment is of another client."
+msgstr "The prepayment is of another client."
+
+#: app/services/invoice_prepayment_service.py:78
+#, python-format
+msgid "The invoice is in %(invoice)s and the prepayment is in %(prepayment)s."
+msgstr "The invoice is in %(invoice)s and the prepayment is in %(prepayment)s."
+
+#: app/services/invoice_prepayment_service.py:83
+msgid "The prepayment is for one project, and the invoice bills other work too."
+msgstr "The prepayment is for one project, and the invoice bills other work too."
+
+#: app/services/invoice_prepayment_service.py:121
+msgid "The invoice is already issued."
+msgstr "The invoice is already issued."
+
+#: app/services/invoice_prepayment_service.py:127
+msgid "The invoice will be paid from the prepayment when it is issued."
+msgstr "The invoice will be paid from the prepayment when it is issued."
+
+#: app/services/invoice_prepayment_service.py:128
+msgid "The invoice will not be paid from the prepayment."
+msgstr "The invoice will not be paid from the prepayment."
+
+#: app/services/invoice_prepayment_service.py:141
+msgid "A prepayment is for work, and the invoice has expenses, costs or goods."
+msgstr "A prepayment is for work, and the invoice has expenses, costs or goods."
+
+#: app/services/invoice_prepayment_service.py:145
+#, python-format
+msgid "%(reason)s It will not be paid from the prepayment."
+msgstr "%(reason)s It will not be paid from the prepayment."
+
+#: app/services/invoice_prepayment_service.py:189
+#, python-format
+msgid "%(reason)s Correct the invoice, or do not pay it from the prepayment."
+msgstr "%(reason)s Correct the invoice, or do not pay it from the prepayment."
+
+#: app/services/invoice_prepayment_service.py:261
+msgid "This invoice is not paid from a prepayment."
+msgstr "This invoice is not paid from a prepayment."
+
+#: app/services/invoice_prepayment_service.py:264
+#, python-format
+msgid "%(amount)s is returned to the prepayment."
+msgstr "%(amount)s is returned to the prepayment."
+
+#: app/services/invoice_prepayment_service.py:281
+msgid "The client has no prepayment with money left that this invoice can be paid from."
+msgstr "The client has no prepayment with money left that this invoice can be paid from."
+
+#: app/templates/invoices/_draft_prepayment.html:8
+msgid "Cannot be paid from the prepayment"
+msgstr "Cannot be paid from the prepayment"
+
+#: app/templates/invoices/_draft_prepayment.html:13
+#, python-format
+msgid "%(amount)s of %(available)s %(currency)s, %(left)s %(currency)s will be left"
+msgstr "%(amount)s of %(available)s %(currency)s, %(left)s %(currency)s will be left"
+
+#: app/templates/invoices/_draft_prepayment.html:15
+#, python-format
+msgid "The client still has to pay %(amount)s %(currency)s"
+msgstr "The client still has to pay %(amount)s %(currency)s"
+
+#: app/templates/invoices/_draft_prepayment.html:19
+#, python-format
+msgid "A prepayment of %(amount)s %(currency)s is available"
+msgstr "A prepayment of %(amount)s %(currency)s is available"
+
+#: app/templates/invoices/_draft_prepayment.html:21
+msgid "The client has a prepayment"
+msgstr "The client has a prepayment"
+
+#: app/templates/invoices/_draft_prepayment.html:26
+msgid "Do not use"
+msgstr "Do not use"
+
+#: app/services/invoice_prepayment_service.py:57
+msgid "The invoice will be paid from the prepayment."
+msgstr "The invoice will be paid from the prepayment."
+
+#: app/services/invoice_prepayment_service.py:60
+#, python-format
+msgid "%(amount)s will be paid from the prepayment."
+msgstr "%(amount)s will be paid from the prepayment."
+
+#: app/services/invoice_prepayment_service.py:341
+msgid "The invoice is paid from the prepayment."
+msgstr "The invoice is paid from the prepayment."
+
+#: app/services/invoice_prepayment_service.py:350
+msgid "the money goes back to the prepayment"
+msgstr "the money goes back to the prepayment"
+
+#: app/services/invoice_prepayment_service.py:352
+#, python-format
+msgid "%(amount)s goes back to the prepayment"
+msgstr "%(amount)s goes back to the prepayment"
+
+#: app/services/invoice_prepayment_service.py:373
+#, python-format
+msgid "%(invoice)s is paid from the same prepayment after this one and says how much was left. Create a credit note for this invoice, or correct the amount on the next one."
+msgstr "%(invoice)s is paid from the same prepayment after this one and says how much was left. Create a credit note for this invoice, or correct the amount on the next one."
+
+#: app/services/invoice_prepayment_service.py:375
+msgid "Another invoice"
+msgstr "Another invoice"
+
+#: app/templates/invoices/_draft_prepayment.html:12
+msgid "Will be paid from the prepayment when it is issued"
+msgstr "Will be paid from the prepayment when it is issued"
+
+#: app/templates/invoices/_draft_prepayment.html:18
+msgid "The client will have nothing left to pay"
+msgstr "The client will have nothing left to pay"
+
+#: app/templates/invoices/_draft_prepayment.html:30
+msgid "Use prepayment"
+msgstr "Use prepayment"
+
+#: app/templates/invoices/view.html:373
+#, python-format
+msgid "%(amount)s %(currency)s left after this invoice"
+msgstr "%(amount)s %(currency)s left after this invoice"
+
+#: app/templates/invoices/view.html:389
+#, python-format
+msgid "%(amount)s %(currency)s available"
+msgstr "%(amount)s %(currency)s available"
+
+#: app/templates/invoices/view.html:922
+msgid "The invoice is issued before it is sent."
+msgstr "The invoice is issued before it is sent."
+
+#: app/routes/invoices.py:2090
+#, python-format
+msgid "Not updated because of a database error: %(invoices)s"
+msgstr "Not updated because of a database error: %(invoices)s"
+
+#: app/routes/invoices.py:2104
+#, python-format
+msgid "%(num)d invoice was paid from a prepayment, in full or in part"
+msgid_plural "%(num)d invoices were paid from a prepayment, in full or in part"
+msgstr[0] "%(num)d invoice was paid from a prepayment, in full or in part"
+msgstr[1] "%(num)d invoices were paid from a prepayment, in full or in part"
+
+#: app/services/invoice_prepayment_service.py:245
+msgid "You have no access to this prepayment. Do not use it, or ask somebody with access to issue the invoice."
+msgstr "You have no access to this prepayment. Do not use it, or ask somebody with access to issue the invoice."
+
+#: app/templates/invoices/_draft_prepayment.html:12
+msgid "The prepayment is used up"
+msgstr "The prepayment is used up"
+
+#: app/routes/payments.py:303
+msgid "This invoice is already paid. If it is other money, record it on the client page."
+msgstr "This invoice is already paid. If it is other money, record it on the client page."
+
+#: app/services/invoice_prepayment_service.py:308
+#, python-format
+msgid "A prepayment in %(currency)s cannot be started for this client."
+msgstr "A prepayment in %(currency)s cannot be started for this client."
+
+#: app/services/invoice_prepayment_service.py:311
+#, python-format
+msgid "%(amount)s is recorded as a prepayment for all projects."
+msgstr "%(amount)s is recorded as a prepayment for all projects."
+
+#: app/services/invoice_prepayment_service.py:399
+#, python-format
+msgid "%(amount)s is recorded as a prepayment for %(name)s."
+msgstr "%(amount)s is recorded as a prepayment for %(name)s."
+
+#: app/services/invoice_prepayment_service.py:402
+#, python-format
+msgid "The extra %(amount)s is already recorded as a prepayment. Nothing is saved. Enter only %(part)s here."
+msgstr "The extra %(amount)s is already recorded as a prepayment. Nothing is saved. Enter only %(part)s here."
+
+#: app/services/invoice_prepayment_service.py:314
+#, python-format
+msgid "%(reason)s Nothing is saved. Enter only %(part)s here, and record the rest on the page of the client."
+msgstr "%(reason)s Nothing is saved. Enter only %(part)s here, and record the rest on the page of the client."
+
+#: app/templates/payments/create.html:86
+msgid "Record the extra as a prepayment"
+msgstr "Record the extra as a prepayment"
+
+#: app/templates/payments/create.html:88
+msgid "For a completed payment of more than is owed: the invoice gets what it needs, and the rest is the client's money for the next invoices."
+msgstr "For a completed payment of more than is owed: the invoice gets what it needs, and the rest is the client's money for the next invoices."
+
+#: app/services/invoice_prepayment_service.py:377
+msgid "You may not record a prepayment for this invoice. Nothing is saved. Without the tick, the whole amount is recorded as the payment."
+msgstr "You may not record a prepayment for this invoice. Nothing is saved. Without the tick, the whole amount is recorded as the payment."
+
+#: app/templates/invoices/view.html:405
+msgid "The invoice has a credit note, so it cannot be cancelled or reissued. Use another credit note."
+msgstr "The invoice has a credit note, so it cannot be cancelled or reissued. Use another credit note."
+
+#: app/templates/invoices/view.html:777
+msgid "The new draft will be paid from the prepayment again."
+msgstr "The new draft will be paid from the prepayment again."
 
 #: app/services/invoice_fx_service.py:72
 #, python-format

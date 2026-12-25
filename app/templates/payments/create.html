@@ -78,6 +78,17 @@
                     <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ _('Same as the invoice') }}</p>
                 </div>
 
+                {% if is_module_enabled('prepayments') and (current_user.is_admin or current_user.has_permission('manage_payments')) %}
+                <!-- More than is owed -->
+                <div class="md:col-span-2">
+                    <label class="flex items-start gap-2">
+                        <input type="checkbox" name="extra_to_prepayment" value="1" class="mt-1" aria-describedby="extra-help">
+                        <span class="font-medium">{{ _('Record the extra as a prepayment') }}</span>
+                    </label>
+                    <p id="extra-help" class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ _('For a completed payment of more than is owed: the invoice gets what it needs, and the rest is the client\'s money for the next invoices.') }}</p>
+                </div>
+                {% endif %}
+
                 <!-- Payment Date -->
                 <div>
                     <label for="payment_date" class="form-label">

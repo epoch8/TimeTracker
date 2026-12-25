@@ -151,7 +151,8 @@
   }
 
   // × and Non-billable on an entry answer with the parts of the page they change: the line, the new
-  // entries block and the hours and total figures. The rest of the page (scroll, other lines, notes) stays.
+  // entries block and the hours and total figures; saving a line answers with the prepayment block.
+  // The rest of the page (scroll, other lines, notes) stays.
   function fragmentNode(html) {
     const holder = document.createElement('template');
     holder.innerHTML = (html || '').trim();
@@ -241,7 +242,9 @@
     });
   }
 
-  // A line saves itself when a field changes; × on the line removes it
+  // A line saves itself when a field changes; × on the line removes it.
+  // Lines are saved one after another, so the amounts on the page are those of the last save
+  let saving = Promise.resolve();
   function bindLineForm(form) {
     const line = form.closest('[data-line-id]');
     const saveButton = form.querySelector('[data-line-save]');
@@ -263,10 +266,12 @@
           set('stock_left', data.line.stock_left);
           const quantity = form.querySelector('[name="quantity"]');
           const price = form.querySelector('[name="unit_price"]');
-          if (quantity && document.activeElement !== quantity) quantity.value = data.line.quantity;
-          if (price && document.activeElement !== price) price.value = data.line.unit_price;
+          const changed = form.dataset.dirty;  // while the answer was on its way
+          if (quantity && !changed && document.activeElement !== quantity) quantity.value = data.line.quantity;
+          if (price && !changed && document.activeElement !== price) price.value = data.line.unit_price;
         }
         showTotals(data.totals);
+        applyFragments(data.fragments);
         // A warning of the save (not enough in stock): shown now, the page does not reload
         if (data.warnings && data.warnings.length) {
           showWarnings(data.warnings);
@@ -277,10 +282,14 @@
         toast(error.message, 'error');
       }
     }
-    form.ttSaveLine = save;
+    form.ttSaveLine = function () {
+      clearTimeout(pending);
+      saving = saving.then(save);
+      return saving;
+    };
     form.addEventListener('change', function () {
       clearTimeout(pending);
-      pending = setTimeout(save, 150);
+      pending = setTimeout(form.ttSaveLine, 150);
     });
     form.addEventListener('submit', async function (event) {
       event.preventDefault();
@@ -296,9 +305,16 @@
         }
         return;
       }
-      clearTimeout(pending);
-      save();
+      form.ttSaveLine();
     });
+  }
+
+  // Save what is changed on the lines and wait for the answers; false when a line could not be saved
+  async function linesSaved() {
+    const changed = 'form[data-line-form][data-dirty]';
+    document.querySelectorAll(changed).forEach(function (form) { form.ttSaveLine(); });
+    await saving;
+    return !document.querySelector(changed);
   }
 
   function bindForms(scope) {
@@ -337,7 +353,10 @@
   // Mark as issued: the same status change as on the invoice page
   document.querySelectorAll('[data-mark-issued]').forEach(function (button) {
     button.addEventListener('click', async function () {
-      if (!(await window.ttConfirm(texts.issueConfirm, { confirmText: texts.issueButton }))) return;
+      if (!(await linesSaved())) return;  // the amounts below are of what is saved
+      const fromPrepayment = document.getElementById('draftPrepayment').dataset.onIssue;
+      const question = [texts.issueConfirm, fromPrepayment].filter(Boolean).join(' ');
+      if (!(await window.ttConfirm(question, { confirmText: texts.issueButton }))) return;
       try {
         // A printed number the client already has asks "Issue anyway" or "Change number"
         const data = await window.ttPostIssuing("{{ url_for('invoices.update_invoice_status', invoice_id=invoice.id) }}", [['new_status', 'issued']]);

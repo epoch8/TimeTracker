@@ -33,6 +33,8 @@ Restore steps (see `restore_backup` in `app/utils/backup.py`):
 4. Merge `uploads/` from the archive into the app static uploads tree.
 5. Run **Alembic migrations to head** (`flask db upgrade` equivalent) so the restored data matches the running application version.
 
+A PostgreSQL backup made **before** an update that added tables may have to be restored into an **empty** database. `pg_restore --clean` drops only what is in the backup, and it cannot drop `clients` or `projects` while a newer table, for example [`prepayments`](../PAYMENT_TRACKING.md#prepayments), refers to them.
+
 ## Behaviour during restore (important)
 
 ### Schema is replaced while the app keeps running

@@ -39,6 +39,7 @@ from app.models import (
     UserFavoriteProject,
 )
 from app.services import ProjectService
+from app.services.prepayment_service import PrepaymentService
 from app.utils.db import safe_commit
 from app.utils.error_handling import DEFAULT_CLIENT_ERROR, client_error_payload, client_error_response, safe_log
 from app.utils.hour_rates import round_money
@@ -55,6 +56,7 @@ from app.utils.safe_redirect import safe_redirect, safe_redirect_target
 from app.utils.timezone import convert_app_datetime_to_user
 
 _project_service = ProjectService()
+_prepayment_service = PrepaymentService()
 
 
 def _require_project_access(project_id):
@@ -1340,6 +1342,10 @@ def delete_project(project_id):
         flash(_("Cannot delete project with existing time entries"), "error")
         return redirect(url_for("projects.view_project", project_id=project_id))
 
+    if _prepayment_service.has_prepayment(project_id=project_id):
+        flash(_("Cannot delete project with a prepayment. Archive the project instead."), "error")
+        return redirect(url_for("projects.view_project", project_id=project_id))
+
     project_name = project.name
     project_id_copy = project.id
 
@@ -1402,6 +1408,11 @@ def bulk_delete_projects():
             if project.time_entries.count() > 0:
                 skipped_count += 1
                 errors.append(f"'{project.name}': Has time entries")
+                continue
+
+            if _prepayment_service.has_prepayment(project_id=project_id):
+                skipped_count += 1
+                errors.append(_("'%(name)s': Has a prepayment", name=project.name))
                 continue
 
             # Delete the project

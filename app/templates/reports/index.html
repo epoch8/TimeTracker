@@ -62,6 +62,18 @@
         <div class="text-xs text-text-muted-light dark:text-text-muted-dark">{{ _('Net Received') }}</div>
         <div class="text-[11px] text-text-muted-light dark:text-text-muted-dark">{{ _('After fees') }}</div>
     </div>
+    {% if summary.prepayments_received and is_module_enabled('prepayments') %}
+    <div class="bg-card-light dark:bg-card-dark p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm">
+        <div class="flex items-center justify-between mb-2">
+            <i class="fas fa-wallet text-green-600 text-xl"></i>
+        </div>
+        {% for code, amount in summary.prepayments_received.items() %}
+        <div class="text-2xl font-semibold text-green-600">{{ amount|format_money }} {{ code }}</div>
+        {% endfor %}
+        <div class="text-xs text-text-muted-light dark:text-text-muted-dark">{{ _('Prepayments received') }}</div>
+        <div class="text-[11px] text-text-muted-light dark:text-text-muted-dark">{{ _('Last 30 days, less money returned') }}</div>
+    </div>
+    {% endif %}
 </div>
 
 {% with total = summary.total %}{% include 'components/_currency_total.html' %}{% endwith %}

@@ -6,6 +6,7 @@ from threading import Thread
 from typing import Any
 
 from flask import current_app, render_template
+from flask_babel import gettext as _
 from flask_mail import Mail, Message
 
 from app import db
@@ -807,6 +808,11 @@ def _build_invoice_email_payload(invoice, email_template_id=None, custom_message
     company_name = settings.company_name if settings else "Your Company"
     subject = f"Invoice {invoice.display_number} from {company_name}"
 
+    # The email asks for what is still to pay today; the PDF keeps the amounts of the day it was issued
+    from app.utils.invoice_prepayment import prepayment_amounts_today
+
+    prepayment = prepayment_amounts_today(invoice)
+
     html_body = None
     text_body = None
 
@@ -848,6 +854,7 @@ def _build_invoice_email_payload(invoice, email_template_id=None, custom_message
                     invoice=invoice,
                     company_name=company_name,
                     custom_message=custom_message,
+                    **prepayment._asdict(),
                 )
                 text_body = f"Invoice {invoice.display_number} - Please see attached PDF for details."
         except Exception as template_error:
@@ -865,14 +872,20 @@ Invoice Details:
 - Issue Date: {invoice.issue_date.strftime('%Y-%m-%d') if invoice.issue_date else 'N/A'}
 - Due Date: {invoice.due_date.strftime('%Y-%m-%d') if invoice.due_date else 'N/A'}
 - Amount: {invoice.currency_code} {invoice.total_amount}
-
 """
+        for label, amount in prepayment.rows():
+            text_body += f"- {label}: {invoice.currency_code} {amount}\n"
+        text_body += "\n"
 
         if custom_message:
             text_body += f"\n{custom_message}\n\n"
 
+        covered = prepayment.prepayment_drawn and not prepayment.amount_due
+        request_line = (
+            _("There is nothing to pay for this invoice.") if covered else _("Please remit payment by the due date.")
+        )
         text_body += f"""
-Please remit payment by the due date.
+{request_line}
 
 Thank you for your business!
 
@@ -882,7 +895,11 @@ Thank you for your business!
 
         try:
             html_body = render_template(
-                "email/invoice.html", invoice=invoice, company_name=company_name, custom_message=custom_message
+                "email/invoice.html",
+                invoice=invoice,
+                company_name=company_name,
+                custom_message=custom_message,
+                prepayment=prepayment,
             )
         except Exception as template_error:
             current_app.logger.warning(f"[INVOICE EMAIL] HTML template not available: {template_error}")
@@ -965,6 +982,7 @@ def send_invoice_email(
     email_template_id=None,
     subject=None,
     confirm_duplicate_printed=None,
+    was_draft=None,
 ):
     """Send an invoice via email with PDF attachment
 
@@ -976,9 +994,10 @@ def send_invoice_email(
         email_template_id: Optional email template ID to use
         subject: Optional subject override (defaults to built template subject)
         confirm_duplicate_printed: printed number the sender agreed to issue although the client has it
+        was_draft: whether it was a draft when the sender pressed Send, for a caller that issued it already
 
-    A draft numbered by its legal entity's series is issued first and its number committed, so the
-    email and the PDF carry it; if sending then fails it stays issued with that number ("not sent").
+    A draft numbered by its legal entity's series, or paid from a prepayment, is issued first and that is
+    committed, so the email and the PDF carry it; if sending then fails it stays issued ("not sent").
 
     Returns:
         tuple: (success: bool, invoice_email: InvoiceEmail or None, message: str)
@@ -987,7 +1006,8 @@ def send_invoice_email(
         from app.models import InvoiceEmail
         from app.services import InvoiceService
 
-        was_draft = (invoice.status or "draft") == "draft"
+        if was_draft is None:
+            was_draft = (invoice.status or "draft") == "draft"
         issue_failed = InvoiceService().issue_before_sending(
             invoice,
             actor_id=sender_user.id if sender_user else invoice.created_by,
@@ -1062,7 +1082,8 @@ def send_invoice_email(
             invoice_row = db.session.get(InvoiceModel, invoice.id)
             if invoice_row is None:
                 invoice_row = db.session.merge(invoice)
-            was_first_send = was_draft and invoice_row.status in ("draft", "issued")
+            # A prepayment that covers the invoice makes it paid as soon as it is issued
+            was_first_send = was_draft and invoice_row.status in ("draft", "issued", "paid")
             # A draft or issued invoice becomes sent (an issued one was already billed)
             if invoice_row.status in ("draft", "issued"):
                 from app.services import InvoiceService

@@ -578,7 +578,9 @@ PUT /api/v1/projects/{project_id}
 
 **Required Scope:** `write:projects`
 
-**409** `currency_change_blocked`: the project has hours or documents, and `currency_code` or a `client_id` with another currency would change its currency. Filling in an empty currency is accepted; `warnings` then names unbilled expenses, costs and active recurring invoices in other currencies, and hours that no longer count because of the client's rate. An unknown code is a **400**.
+**409** `currency_change_blocked`: the project has hours, documents or a prepayment, and `currency_code` or a `client_id` with another currency would change its currency. Filling in an empty currency is accepted; `warnings` then names unbilled expenses, costs and active recurring invoices in other currencies, and hours that no longer count because of the client's rate. An unknown code is a **400**.
+
+**409** `project_has_prepayment`: a client has prepaid money for the project, so `client_id` cannot change.
 
 #### Archive Project
 ```
@@ -938,7 +940,7 @@ POST /api/v1/clients
 }
 ```
 
-`currency_code` is optional. With `PUT`/`PATCH /api/v1/clients/{client_id}` a different code is refused with **409** `currency_change_blocked` once the client has hours or documents; set the currency on the project instead.
+`currency_code` is optional. With `PUT`/`PATCH /api/v1/clients/{client_id}` a different code is refused with **409** `currency_change_blocked` once the client has hours, documents or a prepayment; set the currency on the project instead.
 
 ### CRM — Deals, Leads, Contacts
 
@@ -1315,18 +1317,18 @@ Scopes: `read:invoices` / `write:invoices` (see [API_TOKEN_SCOPES.md](API_TOKEN_
 | Method | Path | Scope | Notes |
 |--------|------|-------|-------|
 | `GET` | `/invoices` | `read:invoices` | List (paginated; optional `status`); includes `currency_code` |
-| `GET` | `/invoices/{id}` | `read:invoices` | Detail with line items and payments; includes `currency_code` and `fx_rates`, see below |
-| `POST` | `/invoices` | `write:invoices` | Create draft |
-| `PUT`/`PATCH` | `/invoices/{id}` | `write:invoices` | Update draft fields. Once issued, **409** `invoice_issued` for a different `currency_code`, `issue_date` or `tax_rate` (the same values are accepted). A draft with completed payments: **409** `invoice_has_payments` for a different `currency_code`. Another `currency_code` or `issue_date` converts the amounts of the draft again |
+| `GET` | `/invoices/{id}` | `read:invoices` | Detail with line items and payments; includes `currency_code`, `fx_rates` (see below) and `prepayment_id`, the client's [prepayment](../PAYMENT_TRACKING.md#paying-invoices) that the invoice is paid from when it is issued |
+| `POST` | `/invoices` | `write:invoices` | Create draft. A prepayment of the client that fits it is chosen: `prepayment_id` in the answer |
+| `PUT`/`PATCH` | `/invoices/{id}` | `write:invoices` | Update draft fields. Once issued, **409** `invoice_issued` for a different `currency_code`, `issue_date` or `tax_rate` (the same values are accepted). A draft with completed payments: **409** `invoice_has_payments` for a different `currency_code`. Another `currency_code` or `issue_date` converts the amounts of the draft again. A prepayment that the changed draft does not fit is taken off: `prepayment_id` is then empty. With another `currency_code` the prepayment in this currency is chosen, as for a new draft |
 | `PUT` | `/invoices/{id}/items` | `write:invoices` | Replace draft line items (rows may include line `id`) |
 | `POST` | `/invoices/from-time-entries` | `write:invoices` | Create draft from time entries; optional `hours_layout`, `line_template` |
 | `POST` | `/invoices/{id}/generate-from-time` | `write:invoices` | Add/rebuild hours on a draft; optional `hours_layout`, `line_template`, `replace_existing` |
-| `DELETE` | `/invoices/{id}` | `write:invoices` | Cancel (soft-delete); **409** if the invoice has payments |
+| `DELETE` | `/invoices/{id}` | `write:invoices` | Cancel (soft-delete); **409** if the invoice has payments. What was paid from a prepayment goes back to it, but not when a later invoice was paid from the same one (**409** `later_prepayment_draws`) |
 | `GET` | `/invoices/{id}/pdf` | `read:invoices` | PDF download |
 | `GET` | `/invoices/{id}/ubl` | `read:invoices` | PEPPOL UBL 2.1 XML (`application/xml`) |
 | `GET` | `/invoices/{id}/xrechnung` | `read:invoices` | XRechnung 3.0 XML |
 | `GET` | `/invoices/{id}/fatturapa` | `read:invoices` | FatturaPA XML |
-| `POST` | `/invoices/{id}/send-email` | `write:invoices` | Body: optional `recipient_email` / `recipient`, `subject`, `custom_message` |
+| `POST` | `/invoices/{id}/send-email` | `write:invoices` | Body: optional `recipient_email` / `recipient`, `subject`, `custom_message`. A draft that is paid from a [prepayment](../PAYMENT_TRACKING.md#documents-and-reports) is issued first; **409** `prepayment_not_applicable` if it cannot be, the message says why |
 | `POST` | `/invoices/{id}/send-peppol` | `write:invoices` | Send via Peppol access point |
 | `POST` | `/invoices/{id}/send-sdi` | `write:invoices` | Send via SDI (FatturaPA) |
 
@@ -1360,7 +1362,7 @@ Both `reports/unbilled` and `reports/expenses` keep currencies apart: `by_curren
 
 ### Payments
 
-Payment CRUD lives under `/api/v1/payments` (`read:payments` / `write:payments`). Recording a completed payment that fully settles an invoice emits `invoice.paid`; refunds emit `payment.refunded`. A payment counts only in the currency of its invoice: another `currency` returns **409** `currency_mismatch`, and amounts are never converted. Without `currency` a new payment is in the one of the invoice. See [Webhooks](../features/webhooks.md).
+Payment CRUD lives under `/api/v1/payments` (`read:payments` / `write:payments`). Recording a completed payment that fully settles an invoice emits `invoice.paid`; refunds emit `payment.refunded`. A payment counts only in the currency of its invoice: another `currency` returns **409** `currency_mismatch`, and amounts are never converted. Without `currency` a new payment is in the one of the invoice. A payment made from the client's prepayment cannot be changed or deleted: **409** `prepayment_draw`. See [Webhooks](../features/webhooks.md).
 
 ## Webhook Support
 

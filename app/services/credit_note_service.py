@@ -353,11 +353,14 @@ class CreditNoteService:
         """Bring the invoice in line with its issued credit notes after one was added, changed or deleted.
 
         A paid invoice is reopened when something is owed again. One with money received becomes paid when
-        nothing is, the same as when the payment comes after the note.
+        nothing is, the same as when the payment comes after the note. What is now paid too much goes back to
+        the prepayment that the invoice was paid from.
         """
+        from app.services.invoice_prepayment_service import InvoicePrepaymentService
         from app.services.payment_service import mark_paid_when_settled
 
         db.session.flush()
+        InvoicePrepaymentService().return_surplus(invoice, actor_id)
         invoice.update_payment_status()
         if invoice.status == "paid" and not invoice.is_settled:
             invoice.status = "sent"

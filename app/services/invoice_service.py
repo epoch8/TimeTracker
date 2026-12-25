@@ -199,6 +199,7 @@ class InvoiceService:
         # truth. Flush first so invoice.items reflects the rows just added.
         db.session.flush()
         invoice.calculate_totals()
+        self._choose_prepayment(invoice)
 
         if not safe_commit("create_invoice", {"project_id": project_id, "created_by": created_by}):
             return {
@@ -375,7 +376,22 @@ class InvoiceService:
             total_amount=Decimal("0.00"),
         )
         db.session.flush()
+        self._choose_prepayment(invoice)
         return invoice
+
+    @staticmethod
+    def _choose_prepayment(invoice: Invoice) -> None:
+        """A new draft is to be paid from the client's prepayment when there is one that fits it."""
+        from app.services.invoice_prepayment_service import InvoicePrepaymentService
+
+        InvoicePrepaymentService().choose_for_new_draft(invoice)
+
+    @staticmethod
+    def _recheck_prepayment(invoice: Invoice, currency_changed: bool = False) -> None:
+        """A draft was changed: it is not to be paid from a prepayment that does not fit it any more."""
+        from app.services.invoice_prepayment_service import InvoicePrepaymentService
+
+        InvoicePrepaymentService().recheck_draft(invoice, currency_changed=currency_changed)
 
     def transition_status(
         self,
@@ -403,9 +419,14 @@ class InvoiceService:
         map but still apply side effects. Reverting a finalized invoice to
         draft/issued is never allowed, even with force.
 
+        A draft with a ``prepayment_id`` is paid from that prepayment as the last step of issuing, and
+        cancelling gives the money back. An invoice that is covered in full becomes paid: ``status`` in the
+        result is the requested one, ``final_status`` is what the invoice has now, and ``prepayment_drawn``
+        is what was taken.
+
         Returns:
             dict with success, previous_status, status, and optionally error,
-            marked_count, warnings.
+            marked_count, warnings, final_status, prepayment_drawn.
         """
         import os
 
@@ -419,10 +440,15 @@ class InvoiceService:
         if new_status == "void":
             new_status = "cancelled"
 
+        from app.services.invoice_correction_service import InvoiceCorrectionService
+        from app.services.invoice_prepayment_service import InvoicePrepaymentService
         from app.services.payment_service import PaymentService, lock_invoice
 
-        if new_status == "paid" and not invoice.is_settled:
-            lock_invoice(invoice)  # what is recorded as paid below must include a payment saved just now
+        prepayments = InvoicePrepaymentService()
+        if new_status != "paid" or not invoice.is_settled:
+            # A payment saved just now counts in what is recorded as paid below, and of two changes at the same
+            # moment the second sees the first: the invoice is paid from its prepayment once
+            lock_invoice(invoice)
 
         previous_status = invoice.status
         prev = previous_status or "draft"
@@ -432,6 +458,8 @@ class InvoiceService:
                 "success": True,
                 "previous_status": previous_status,
                 "status": new_status,
+                "final_status": new_status,
+                "prepayment_drawn": Decimal("0"),
                 "marked_count": 0,
                 "warnings": [],
             }
@@ -446,7 +474,9 @@ class InvoiceService:
                 "status": previous_status,
             }
 
-        if not force and not status_change_allowed(prev, new_status):
+        # One paid in full from the client's prepayment is cancelled like one not paid: the money goes back
+        correctable = new_status == "cancelled" and InvoiceCorrectionService.can_correct(invoice)
+        if not force and not correctable and not status_change_allowed(prev, new_status):
             return {
                 "success": False,
                 "error": "invalid_transition",
@@ -458,8 +488,6 @@ class InvoiceService:
         # Money was received: cancelling would leave the payments with no invoice. A full credit note
         # (force) cancels it on purpose; anything else goes through Correct or removes the payments first.
         if not force and new_status == "cancelled":
-            from app.services.invoice_correction_service import InvoiceCorrectionService
-
             if InvoiceCorrectionService.has_payments(invoice):
                 return {
                     "success": False,
@@ -479,6 +507,13 @@ class InvoiceService:
         from app.utils import billing_entities as billing
 
         issuing = prev == "draft" and new_status not in ("draft", "cancelled")
+        # Before anything changes, so that a refused draft keeps its number
+        paying = issuing and new_status != "paid"
+        if paying or (new_status == "cancelled" and not force):
+            prepayment_error = prepayments.status_error(invoice, new_status, actor_id)
+            if prepayment_error:
+                return {**prepayment_error, "previous_status": previous_status, "status": previous_status}
+
         if issuing:
             if confirm_duplicate_printed:
                 billing.set_confirmed_repeat(invoice, confirm_duplicate_printed)
@@ -555,10 +590,16 @@ class InvoiceService:
             warnings.extend(ensure_invoice_stock_reservations(invoice, reserved_by=actor_id))
             warnings.extend(self._reduce_stock_for_invoice(invoice, actor_id=actor_id))
 
+        prepayment_drawn = prepayments.draw(invoice, actor_id) if paying else Decimal("0")
+        if new_status == "cancelled":
+            prepayments.release(invoice, actor_id)
+
         return {
             "success": True,
             "previous_status": previous_status,
             "status": new_status,
+            "final_status": invoice.status,
+            "prepayment_drawn": prepayment_drawn,
             "marked_count": marked_count,
             "warnings": warnings,
             "invoice": invoice,
@@ -569,8 +610,9 @@ class InvoiceService:
     ) -> Optional[Dict[str, Any]]:
         """Issue a draft that is about to be sent and commit its number, before the PDF or e-invoice is built.
 
-        Only for a draft its legal entity's series numbers (or one with a DRAFT- number): the email,
-        Peppol and SDI then carry the real number, and a failed send leaves it issued with that number.
+        Only for a draft its legal entity's series numbers (or one with a DRAFT- number), or one to be paid
+        from a prepayment: the email, Peppol and SDI then carry the real number and what is still to pay,
+        and a failed send leaves it issued.
         Returns None when there is nothing to do or it worked, else the failed ``transition_status`` result.
         """
         from app.utils import billing_entities as billing
@@ -892,6 +934,7 @@ class InvoiceService:
         if issued_error:
             return {"success": False, "message": issued_error, "error": "invoice_issued"}
 
+        currency_changed = kwargs.get("currency_code", invoice.currency_code) != invoice.currency_code
         if change is not None and change.converts:
             try:
                 change.apply()
@@ -922,6 +965,9 @@ class InvoiceService:
                 invoice.tax_rate = Decimal(str(kwargs["tax_rate"]))
             if "currency_code" in kwargs:
                 invoice.currency_code = kwargs["currency_code"]
+            if "tax_rate" in kwargs:
+                invoice.calculate_totals()  # saved with the tax: the invoice may be issued right after
+            self._recheck_prepayment(invoice, currency_changed)
         # status transitions only when explicitly allowed (e.g. cancel soft-delete)
         previous_status = invoice.status
         if "status" in kwargs and kwargs.get("_allow_status"):
@@ -1729,6 +1775,7 @@ class InvoiceService:
             return self._invoice_time_error_payload(exc)
 
         invoice.calculate_totals()
+        self._choose_prepayment(invoice)
 
         if not safe_commit(
             "create_client_unbilled_invoice", {"client_id": client_id, "acting_user_id": acting_user_id}
@@ -1891,6 +1938,7 @@ class InvoiceService:
         time_links.release_dropped_prepaid(invoice, previous_hours.keys())
 
         invoice.calculate_totals()
+        self._recheck_prepayment(invoice)
         if not safe_commit("set_invoice_items", {"invoice_id": invoice_id, "user_id": user_id}):
             return {
                 "success": False,
@@ -1999,6 +2047,7 @@ class InvoiceService:
         time_links.release_dropped_prepaid(invoice, previous_hours.keys())
 
         invoice.calculate_totals()
+        self._recheck_prepayment(invoice)
         if not safe_commit("add_time_entries_to_invoice", {"invoice_id": invoice_id, "user_id": user_id}):
             return {
                 "success": False,

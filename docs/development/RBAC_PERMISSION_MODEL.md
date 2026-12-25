@@ -13,6 +13,7 @@ These blueprints protect routes with `@admin_or_permission_required("permission_
 - **admin** – `access_admin`, `view_users`, `create_users`, `edit_users`, `delete_users`, `manage_telemetry`, `manage_settings`, `manage_backups`, `view_system_info`, `manage_oidc`, `manage_api_tokens`, `manage_integrations`
 - **audit_logs** – `view_audit_logs`
 - **exchange_rates** – `manage_settings`
+- **prepayments** – `manage_payments`, and access to the client and to the project that the prepayment is for. Choosing it on a draft needs no permission: it is open to who edits the invoice and has access to the client or to the project
 - **per_diem** – `per_diem_rates.view`, `per_diem_rates.create`, `per_diem_rates.edit`, `per_diem_rates.delete`
 - **inventory** – `view_inventory`, `manage_stock_items`, `manage_warehouses`, `view_stock_levels`, `view_stock_history`, `manage_stock_movements`, `transfer_stock`, `manage_stock_reservations`, `manage_suppliers`, `manage_purchase_orders`, `view_inventory_reports`
 - **clients** – permission checks where applicable

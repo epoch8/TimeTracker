@@ -180,6 +180,10 @@
             <p><strong>Issue Date:</strong> {{ invoice.issue_date|format_date }}</p>
             <p><strong>Due Date:</strong> {{ invoice.due_date|format_date }}</p>
             <p><strong>Status:</strong> {{ invoice.status }}</p>
+            {# Paid from a prepayment as soon as it was issued, it would look finished although the email failed #}
+            {% if (invoice.status == 'issued' or invoice.status == 'paid' and invoice.prepayment_drawn) and email_history and not email_history|rejectattr('status', 'equalto', 'failed')|list %}
+            <p class="text-amber-700 dark:text-amber-300" id="issuedNotSent"><i class="fas fa-exclamation-triangle mr-1" aria-hidden="true"></i>{{ _('Issued, not sent: the email failed') }}</p>
+            {% endif %}
             {% if invoice.payment_reference %}
             <p><strong>{{ _('Payment Reference') }}:</strong>
                 {% set link_template = link_templates_by_field.get('payment_reference') if link_templates_by_field else None %}
@@ -367,12 +371,42 @@
                 <span>Amount Paid</span>
                 <span>{{ "%.2f"|format(invoice.amount_paid or 0) }} {{ invoice.currency_code }}</span>
             </div>
+            {% if issued_prepayment and issued_prepayment.paid %}
+            <div class="flex justify-between gap-4 text-sm text-text-muted-light dark:text-text-muted-dark" id="fromPrepayment">
+                <span>{{ _('From prepayment') }}{% if issued_prepayment.left is not none %}<span class="block">{{ _('%(amount)s %(currency)s left after this invoice', amount="%.2f"|format(issued_prepayment.left), currency=issued_prepayment.currency) }}</span>{% endif %}</span>
+                {% if issued_prepayment.amount is not none %}<span class="whitespace-nowrap">{{ "%.2f"|format(issued_prepayment.amount) }} {{ issued_prepayment.currency }}</span>{% endif %}
+            </div>
+            {% endif %}
             <div class="flex justify-between font-semibold text-red-600 dark:text-red-400 border-t border-gray-300 dark:border-gray-600 pt-2 mt-2">
                 <span>Outstanding</span>
                 <span>{{ "%.2f"|format(invoice.outstanding_amount) }} {{ invoice.currency_code }}</span>
             </div>
         </div>
     </div>
+
+    {% if invoice.status == 'draft' %}
+    <div class="md:ml-auto md:w-1/2 text-sm">{% include 'invoices/_draft_prepayment.html' %}</div>
+    {% elif issued_prepayment and issued_prepayment.amount is not none %}
+    <div class="mt-4 flex flex-wrap justify-end items-center gap-3">
+        {% if issued_prepayment.available %}
+        <span class="text-sm">{{ _('%(amount)s %(currency)s available', amount=issued_prepayment.available|format_money, currency=issued_prepayment.currency) }}</span>
+        <form method="POST" action="{{ url_for('prepayments.pay_invoice', invoice_id=invoice.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="btn btn-secondary">{{ _('Pay from prepayment') }}</button>
+        </form>
+        {% endif %}
+        {% if issued_prepayment.paid %}
+        <form method="POST" action="{{ url_for('prepayments.return_from_invoice', invoice_id=invoice.id) }}"
+              data-confirm="{{ _('The money goes back to the prepayment and the client owes this invoice again. If the client has the PDF already, send it again.') }}" data-confirm-variant="warning" data-confirm-ok="{{ _('Return to prepayment') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="btn btn-secondary">{{ _('Return to prepayment') }}</button>
+        </form>
+        {% endif %}
+    </div>
+    {% endif %}
+    {% if issued_prepayment and issued_prepayment.paid and invoice.status == 'paid' and invoice.issued_credits_total %}
+    <p class="mt-2 text-sm text-right text-text-muted-light dark:text-text-muted-dark">{{ _('The invoice has a credit note, so it cannot be cancelled or reissued. Use another credit note.') }}</p>
+    {% endif %}
 
     <!-- Payment History -->
     {% if invoice.payments.count() > 0 %}
@@ -404,7 +438,7 @@
                         <span class="text-xs text-gray-500 dark:text-gray-400">(Fee: {{ "%.2f"|format(payment.gateway_fee) }})</span>
                         {% endif %}
                     </td>
-                    <td class="p-2">{{ payment.method or 'N/A' }}</td>
+                    <td class="p-2">{{ _('From prepayment') if payment.is_prepayment_draw else payment.method or 'N/A' }}</td>
                     <td class="p-2 text-sm">
                         {% if payment.reference %}
                             {% set link_template = link_templates_by_field.get('payment_reference') if link_templates_by_field else None %}
@@ -450,7 +484,7 @@
                         </span>
                         {% elif payment.status == 'refunded' %}
                         <span class="px-2 py-1 text-xs font-semibold rounded-full bg-gray-100 text-gray-800 dark:bg-gray-600 dark:text-gray-100">
-                            Refunded
+                            {{ _('Returned to prepayment') if payment.is_prepayment_draw else 'Refunded' }}
                         </span>
                         {% endif %}
                     </td>
@@ -706,7 +740,7 @@
       </select>
       <div id="cnAmountWrap" class="hidden mb-3">
         <label class="form-label">{{ _('Amount') }}</label>
-        <input type="number" step="0.01" min="0.01" name="amount" class="form-input" value="{{ invoice.outstanding_amount }}">
+        <input type="number" step="0.01" min="0.01" name="amount" id="cnAmount" class="form-input" value="{{ invoice.outstanding_amount }}" disabled>
       </div>
       <label class="form-label">{{ _('Reason') }}</label>
       <textarea name="reason" rows="2" class="form-input mb-4" placeholder="{{ _('Optional reason') }}"></textarea>
@@ -721,9 +755,11 @@
   (function () {
     var mode = document.getElementById('cnMode');
     var wrap = document.getElementById('cnAmountWrap');
+    var amount = document.getElementById('cnAmount');
     if (mode && wrap) {
       mode.addEventListener('change', function () {
         wrap.classList.toggle('hidden', mode.value !== 'amount');
+        amount.disabled = mode.value !== 'amount';  // the browser checks a hidden field too, and does not send the form
       });
     }
   })();
@@ -744,7 +780,7 @@
           <input type="radio" name="action" value="reissue" checked class="mt-1">
           <span>
             <span class="font-medium">{{ _('Reissue as a new draft') }}</span>
-            <span class="block text-sm text-text-muted-light dark:text-text-muted-dark">{{ _('A new draft with the next number gets the same lines, expenses, costs and time entries. Fix it there and issue it again.') }}</span>
+            <span class="block text-sm text-text-muted-light dark:text-text-muted-dark">{{ _('A new draft with the next number gets the same lines, expenses, costs and time entries. Fix it there and issue it again.') }}{% if issued_prepayment and issued_prepayment.paid %} {{ _('The new draft will be paid from the prepayment again.') }}{% endif %}</span>
           </span>
         </label>
         <label class="flex items-start gap-2">
@@ -769,7 +805,8 @@
 {% if invoice.status == 'draft' %}
 <script nonce="{{ csp_nonce() }}">
 async function markInvoiceIssued() {
-  const message = {{ billing_texts.issue_confirm|tojson }};
+  const fromPrepayment = document.getElementById('draftPrepayment').dataset.onIssue;
+  const message = [{{ billing_texts.issue_confirm|tojson }}, fromPrepayment].filter(Boolean).join(' ');
   if (!(await ttConfirm(message, { confirmText: {{ _('Mark as issued')|tojson }} }))) {
     return;
   }
@@ -884,6 +921,9 @@ async function markInvoiceIssued() {
           <label for="custom_message" class="form-label">{{ _('Custom Message') }} ({{ _('Optional') }})</label>
           <textarea id="custom_message" name="custom_message" rows="4" class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"></textarea>
         </div>
+        {% if prepayment and prepayment.on_issue %}
+        <p class="mb-4 text-sm">{{ _('The invoice is issued before it is sent.') }} {{ prepayment.on_issue }}</p>
+        {% endif %}
         <div class="flex flex-wrap justify-end gap-3">
           <button type="button" onclick="hideSendEmailModal()" class="btn btn-secondary">Cancel</button>
           <button type="submit" class="btn bg-blue-500 text-white hover:bg-blue-600">{{ _('Send Email') }}</button>
@@ -918,7 +958,7 @@ function sendInvoiceEmail(event) {
   // A draft is issued before it is sent; a printed number the client already has asks first
   window.ttPostIssuing("{{ url_for('invoices.send_invoice_email_route', invoice_id=invoice.id) }}", formData)
   .then(data => data === null ? { success: false, error: '', changeNumber: true } : data,
-        error => ({ success: false, error: error.message }))
+        error => ({ success: false, error: error.message, issued: error.issued }))
   .then(async response => {
     if (!(response instanceof Response)) return response;
     // Check content type to determine how to parse
@@ -943,7 +983,7 @@ function sendInvoiceEmail(event) {
       return { success: false, error: text || 'Unexpected response format' };
     }
   })
-  .then(data => {
+  .then(async data => {
     if (data.changeNumber) {
       // Not issued (the repeat dialog was closed, or Change number opens step 1): the form stays usable
       submitBtn.disabled = false;
@@ -962,6 +1002,12 @@ function sendInvoiceEmail(event) {
     } else {
       const errorMsg = data.error || 'Failed to send email';
       console.error('Email send error:', errorMsg);
+      if (data.issued) {
+        // The page still shows a draft
+        await ttAlert(errorMsg);
+        window.location.reload();
+        return;
+      }
       if (window.toastManager) {
         window.toastManager.error('Error: ' + errorMsg);
       } else {

@@ -77,6 +77,10 @@ TEMPLATE_VARIABLES = [
     ("discount", "Discount amount"),
     ("show_breakdown", "True if there is VAT or a discount"),
     ("total", "Total to pay"),
+    ("prepayment_drawn", "Paid from the prepayment of the client when the invoice was issued, 0 if not"),
+    ("already_paid", "With a prepayment: what was paid or credited before, else 0"),
+    ("amount_due", "With a prepayment: what was left to pay then, else the total"),
+    ("prepayment_left", "What was left of the prepayment then, 0 without one"),
     ("rate_lines", "Exchange rates the invoice was converted at: rate.text and rate.day (none if entered by hand)"),
     ("payment_purpose", "Invoice notes"),
     ("terms", "Invoice terms, else default terms from Settings"),
@@ -308,6 +312,7 @@ def build_context(invoice, settings=None) -> Dict[str, Any]:
     )
 
     from app.utils.invoice_numbering import InvoicePdfView
+    from app.utils.invoice_prepayment import prepayment_amounts
 
     return {
         "invoice": InvoicePdfView(invoice, settings),
@@ -323,6 +328,7 @@ def build_context(invoice, settings=None) -> Dict[str, Any]:
         "discount": discount,
         "show_breakdown": bool(tax_amount or discount),
         "total": total,
+        **prepayment_amounts(invoice, total)._asdict(),
         "rate_lines": getattr(invoice, "rate_lines", []),
         "payment_purpose": getattr(invoice, "notes", None) or "",
         "terms": terms,

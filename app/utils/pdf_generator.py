@@ -30,6 +30,7 @@ from app import db
 from app.models import InvoicePDFTemplate, QuotePDFTemplate, Settings
 from app.utils.invoice_currency import billed_expenses
 from app.utils.invoice_numbering import pdf_display_number
+from app.utils.invoice_prepayment import layout_with_prepayment, prepayment_amounts
 from app.utils.pdf_template_schema import add_rate_lines
 
 try:
@@ -596,7 +597,12 @@ class InvoicePDFGenerator:
             f"[PDF_EXPORT] Preparing template context - PageSize: '{self.page_size}', InvoiceID: {invoice_id}"
         )
         data_context = self._prepare_template_context()
+        prepayment = prepayment_amounts(self.invoice, self.invoice.total_amount)
+        data_context.update(prepayment._asdict())
+        lines = [f"{label}: {self._format_currency(amount)}" for label, amount in prepayment.rows()]
+        # The rates first: what is under the total makes room for the prepayment
         add_rate_lines(template_json_dict, data_context["invoice"].rate_lines)
+        template_json_dict = layout_with_prepayment(template_json_dict, lines, self.page_size)
 
         # Render PDF using ReportLab
         current_app.logger.info(

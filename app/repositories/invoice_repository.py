@@ -3,13 +3,13 @@ Repository for invoice data access operations.
 """
 
 from datetime import date, datetime
-from typing import List, Optional
+from typing import List, Optional, Set
 
 from sqlalchemy.orm import joinedload
 
 from app import db
 from app.constants import InvoiceStatus, PaymentStatus
-from app.models import Client, CreditNote, Invoice, Project
+from app.models import Client, CreditNote, Expense, ExtraGood, Invoice, InvoiceTimeLink, Project, ProjectCost, TimeEntry
 from app.repositories.base_repository import BaseRepository
 
 
@@ -82,6 +82,31 @@ class InvoiceRepository(BaseRepository[Invoice]):
         """Get invoice with all relations loaded"""
         return self.model.query.options(joinedload(Invoice.project), joinedload(Invoice.client)).get(invoice_id)
 
+    def billed_project_ids(self, invoice: Invoice) -> Set[Optional[int]]:
+        """Projects whose work, expenses, costs and goods the invoice bills, with its own project.
+
+        None is in the set for hours that are recorded for the client without a project.
+        """
+        ids = {invoice.project_id}
+        hours = db.session.query(TimeEntry.project_id).join(InvoiceTimeLink)
+        ids.update(
+            project_id
+            for (project_id,) in hours.filter(
+                InvoiceTimeLink.invoice_id == invoice.id, InvoiceTimeLink.released_at.is_(None)
+            ).distinct()
+        )
+        for model in (Expense, ProjectCost, ExtraGood):
+            rows = db.session.query(model.project_id).filter(
+                model.invoice_id == invoice.id, model.project_id.isnot(None)
+            )
+            ids.update(project_id for (project_id,) in rows.distinct())
+        return ids
+
+    def has_costs(self, invoice: Invoice) -> bool:
+        """Whether the invoice bills more than work: expenses, project costs or goods."""
+        rows = [model.query.filter_by(invoice_id=invoice.id) for model in (Expense, ProjectCost, ExtraGood)]
+        return db.session.query(db.or_(*(query.exists() for query in rows))).scalar()
+
     def generate_invoice_number(self) -> str:
         """Generate a unique invoice number"""
         return Invoice.generate_invoice_number()
@@ -122,15 +147,10 @@ class InvoiceRepository(BaseRepository[Invoice]):
     def lock(self, invoice: Invoice) -> None:
         """Hold the invoice until the transaction ends, and read what others saved to it meanwhile.
 
-        Of two payments at the same moment the second waits for the first and counts it. An ``UPDATE`` that
-        changes nothing, because SQLite ignores ``SELECT ... FOR UPDATE``.
+        Of two payments at the same moment the second waits for the first and counts it.
         """
-        db.session.flush()
-        db.session.execute(
-            db.update(Invoice)
-            .where(Invoice.id == invoice.id)
-            .values(updated_at=Invoice.updated_at)
-            .execution_options(synchronize_session=False)
-        )
+        # A line just added holds the row too: wait for it here, not later with the counter of numbers held
+        db.session.execute(db.select(Invoice.id).where(Invoice.id == invoice.id).with_for_update())
+        self.hold(invoice)
         db.session.refresh(invoice)
         CreditNote.query.filter_by(invoice_id=invoice.id).populate_existing().all()  # they count in what is owed

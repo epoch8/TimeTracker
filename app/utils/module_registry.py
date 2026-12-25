@@ -638,6 +638,20 @@ class ModuleRegistry:
 
         cls.register(
             ModuleDefinition(
+                id="prepayments",
+                name="Prepayments",
+                description="Money that clients pay in advance, and what is left of it",
+                category=ModuleCategory.FINANCE,
+                blueprint_name="prepayments",
+                default_enabled=False,
+                dependencies=["clients", "payments"],
+                icon="fa-wallet",
+                order=36,
+            )
+        )
+
+        cls.register(
+            ModuleDefinition(
                 id="payment_gateways",
                 name="Payment Gateways",
                 description="Payment gateway integration",

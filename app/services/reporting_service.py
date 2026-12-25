@@ -34,6 +34,7 @@ from app.repositories import (
     ProjectRepository,
     TimeEntryRepository,
 )
+from app.repositories.prepayment_repository import PrepaymentRepository
 from app.utils.hour_rates import (
     HoursOfDay,
     HoursValue,
@@ -189,6 +190,7 @@ class ReportingService:
             "billable_hours": round(billable_seconds / 3600, 2),
             "active_projects": active_projects,
             "total_users": total_users,
+            "prepayments_received": self._prepayments_received(user_id, is_admin),
             "payment_count": sum(row.payment_count for row in payment_rows),
             "by_currency": sum_by_currency(payment_rows, payment_amounts),
             "total": sum_in_currency(payment_rows, payment_amounts, lambda row: row.payment_date, currency),
@@ -237,6 +239,15 @@ class ReportingService:
         }
 
         return {"summary": summary, "recent_entries": recent_entries, "comparison": comparison}
+
+    @staticmethod
+    def _prepayments_received(user_id: Optional[int], is_admin: bool) -> Dict[str, Decimal]:
+        """Prepaid money of the last 30 days by currency, for those who record it and may see all projects."""
+        if not is_admin:
+            user = db.session.get(User, user_id) if user_id else None
+            if not user or not user.has_permission("manage_payments") or user.get_allowed_project_ids() is not None:
+                return {}
+        return PrepaymentRepository().received_since(now_in_app_timezone().date() - timedelta(days=30))
 
     def get_project_summary(
         self, project_id: int, start_date: Optional[datetime] = None, end_date: Optional[datetime] = None
