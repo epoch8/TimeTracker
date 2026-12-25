@@ -91,6 +91,7 @@ def test_project_the_owner_cannot_open_stays_as_it_is(user, closed_project, acti
     "updates",
     [
         {"client_id": "{{client_id}}"},
+        {"currency_code": "USD"},
         {"created_by": "{{user_id}}"},
         {"name": " "},
         {"budget_amount": -1},

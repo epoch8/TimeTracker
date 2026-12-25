@@ -9,7 +9,7 @@ from sqlalchemy.orm import joinedload
 
 from app import db
 from app.constants import InvoiceStatus, PaymentStatus
-from app.models import Client, Invoice, Project
+from app.models import Client, CreditNote, Invoice, Project
 from app.repositories.base_repository import BaseRepository
 
 
@@ -118,3 +118,19 @@ class InvoiceRepository(BaseRepository[Invoice]):
             invoice.amount_paid = invoice.total_amount
             return invoice
         return None
+
+    def lock(self, invoice: Invoice) -> None:
+        """Hold the invoice until the transaction ends, and read what others saved to it meanwhile.
+
+        Of two payments at the same moment the second waits for the first and counts it. An ``UPDATE`` that
+        changes nothing, because SQLite ignores ``SELECT ... FOR UPDATE``.
+        """
+        db.session.flush()
+        db.session.execute(
+            db.update(Invoice)
+            .where(Invoice.id == invoice.id)
+            .values(updated_at=Invoice.updated_at)
+            .execution_options(synchronize_session=False)
+        )
+        db.session.refresh(invoice)
+        CreditNote.query.filter_by(invoice_id=invoice.id).populate_existing().all()  # they count in what is owed

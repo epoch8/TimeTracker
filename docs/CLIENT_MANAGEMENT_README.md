@@ -89,6 +89,7 @@ python migrate_to_client_model.py
 2. Fill in client information:
    - **Client Name** (required)
    - **Default Hourly Rate** (optional)
+   - **Currency** (optional): currency of the rate and of the client's projects without a currency of their own. It cannot be changed once there are hours or documents (see [Currency of a budget](BUDGET_ALERTS_AND_FORECASTING.md#currency-of-a-budget))
    - **Description** (optional)
    - **Contact Person** (optional)
    - **Email** (optional)

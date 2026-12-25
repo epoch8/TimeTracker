@@ -1,5 +1,6 @@
 import re
 from datetime import datetime
+from typing import Any, List
 
 DEFAULT_INVOICE_PATTERN = "{PREFIX}-{YYYY}{MM}{DD}-{SEQ}"
 DEFAULT_QUOTE_PATTERN = "{PREFIX}-{YYYY}{MM}{DD}-{SEQ}"
@@ -375,7 +376,7 @@ def pdf_display_number(invoice, settings=None):
 
 
 class InvoicePdfView:
-    """The invoice as a PDF template sees it: the invoice, with ``display_number`` as the PDF prints it."""
+    """The invoice as a PDF template sees it: ``display_number`` as the PDF prints it, expenses in its currency."""
 
     def __init__(self, invoice, settings=None):
         self._invoice = invoice
@@ -384,6 +385,13 @@ class InvoicePdfView:
     @property
     def display_number(self):
         return pdf_display_number(self._invoice, self._settings)
+
+    @property
+    def expenses(self) -> List[Any]:
+        """The expenses as the invoice bills them, in its currency."""
+        from app.utils.invoice_currency import billed_expenses
+
+        return billed_expenses(self._invoice)
 
     def __getattr__(self, name):
         return getattr(self._invoice, name)

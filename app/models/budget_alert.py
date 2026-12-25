@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from typing import List
 
 from app import db
 
@@ -80,6 +81,11 @@ class BudgetAlert(db.Model):
         return query.order_by(cls.created_at.desc()).all()
 
     @classmethod
+    def get_project_ids(cls) -> List[int]:
+        """Get the ids of the projects that have alerts"""
+        return [row.project_id for row in cls.query.with_entities(cls.project_id).distinct()]
+
+    @classmethod
     def create_alert(cls, project_id, alert_type, budget_consumed_percent, budget_amount, consumed_amount):
         """Create a new budget alert"""
         # Determine alert level based on type
@@ -87,7 +93,11 @@ class BudgetAlert(db.Model):
         alert_level = alert_levels.get(alert_type, "info")
 
         # Generate alert message
-        message = cls._generate_message(alert_type, budget_consumed_percent, budget_amount, consumed_amount)
+        from .project import Project
+
+        project = db.session.get(Project, project_id)
+        currency = project.effective_currency if project else None
+        message = cls._generate_message(alert_type, budget_consumed_percent, budget_amount, consumed_amount, currency)
 
         # Check if similar alert already exists (avoid duplicates)
         recent_alert = (
@@ -116,12 +126,13 @@ class BudgetAlert(db.Model):
         return alert
 
     @staticmethod
-    def _generate_message(alert_type, budget_consumed_percent, budget_amount, consumed_amount):
-        """Generate alert message based on alert type"""
+    def _generate_message(alert_type, budget_consumed_percent, budget_amount, consumed_amount, currency=None):
+        """Generate alert message based on alert type; the amounts are in the project's currency if it has one"""
+        sign = f"{currency} " if currency else "$"
         messages = {
-            "warning_80": f"Warning: Project has consumed {budget_consumed_percent:.1f}% of budget (${consumed_amount:.2f} of ${budget_amount:.2f})",
-            "warning_100": f"Alert: Project has reached 100% of budget (${consumed_amount:.2f} of ${budget_amount:.2f})",
-            "over_budget": f"Critical: Project is over budget by ${consumed_amount - budget_amount:.2f} ({budget_consumed_percent:.1f}% consumed)",
+            "warning_80": f"Warning: Project has consumed {budget_consumed_percent:.1f}% of budget ({sign}{consumed_amount:.2f} of {sign}{budget_amount:.2f})",
+            "warning_100": f"Alert: Project has reached 100% of budget ({sign}{consumed_amount:.2f} of {sign}{budget_amount:.2f})",
+            "over_budget": f"Critical: Project is over budget by {sign}{consumed_amount - budget_amount:.2f} ({budget_consumed_percent:.1f}% consumed)",
         }
         return messages.get(alert_type, "Budget alert")
 

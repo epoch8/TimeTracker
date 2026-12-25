@@ -109,6 +109,11 @@ class RecurringInvoice(db.Model):
         else:
             raise ValueError(f"Invalid frequency: {self.frequency}")
 
+    @property
+    def is_over(self) -> bool:
+        """Whether every invoice due by the end date was made. An invoice may come later than it was due."""
+        return bool(self.end_date and self.next_run_date > self.end_date)
+
     def should_generate_today(self):
         """Check if invoice should be generated today (app timezone calendar day)."""
         if not self.is_active:
@@ -118,8 +123,7 @@ class RecurringInvoice(db.Model):
 
         today = now_in_app_timezone().date()
 
-        # Check if we've reached the end date
-        if self.end_date and today > self.end_date:
+        if self.is_over:
             return False
 
         # Check if it's time to generate

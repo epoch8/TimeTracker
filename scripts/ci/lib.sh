@@ -95,6 +95,8 @@ _ci_security_tests=(
   tests/test_admin_settings_logo.py::test_remove_logo_requires_admin
   tests/test_workflow_owner_permissions.py::test_project_the_owner_cannot_open_stays_as_it_is
   tests/test_workflow_owner_permissions.py::test_update_project_refuses_other_fields_and_invalid_values
+  tests/test_services/test_exchange_rates.py::test_only_administrators_open_the_page
+  tests/test_checkout_webhook.py::TestWithCsrfProtection::test_stripe_message_is_accepted_by_its_signature
 )
 
 ci_security_pytest() {

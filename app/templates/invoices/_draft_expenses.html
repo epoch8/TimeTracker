@@ -1,10 +1,10 @@
 {# Expenses: each its own row on the invoice, with its status, receipt and ×; + Log an expense #}
 {% from 'invoices/_costs_macros.html' import status_badges, other_currency %}
 <section id="expenses" class="space-y-2">
-    <h2 class="text-lg font-semibold">{{ _('Expenses') }} <span class="text-sm font-normal text-text-muted-light dark:text-text-muted-dark">{{ _('billed as they are, each on its own row') }}</span></h2>
+    <h2 class="text-lg font-semibold">{{ _('Expenses') }} <span class="text-sm font-normal text-text-muted-light dark:text-text-muted-dark">{{ _('each on its own row') if expense_rows|selectattr('billed')|list else _('billed as they are, each on its own row') }}</span></h2>
     <div class="bg-card-light dark:bg-card-dark rounded-xl border border-border-light dark:border-border-dark shadow-sm">
         {% if expense_rows %}
-        <div class="overflow-x-auto p-4">
+        <div class="relative overflow-x-auto p-4">
             <table class="w-full text-sm">
                 <thead>
                     <tr class="text-left text-text-muted-light dark:text-text-muted-dark">
@@ -21,7 +21,7 @@
                         <td class="p-1">{{ e.title }}{% if e.description %}<span class="block text-xs text-text-muted-light dark:text-text-muted-dark" data-field="description">{{ e.description }}</span>{% endif %}</td>
                         <td class="p-1">{{ row.person }}</td>
                         <td class="p-1" data-field="category">{{ row.category }}</td>
-                        <td class="p-1 text-right whitespace-nowrap">{{ money(row.amount) }} {{ e.currency_code }}{% if row.other_currency %}{{ other_currency(e.currency_code, invoice.currency_code) }}{% endif %}</td>
+                        <td class="p-1 text-right whitespace-nowrap">{{ money(row.amount) }} {{ e.currency_code }}{% if row.other_currency %}{{ other_currency(e.currency_code, invoice.currency_code, row.billed) }}{% endif %}</td>
                         <td class="p-1">
                             {{ status_badges(row.statuses) }}
                             {% if 'pending' in row.statuses and can_approve %}

@@ -1,4 +1,5 @@
 {# One draft line: its fields, the line menu (VAT, discount, position) and, for an hours line, its entries #}
+{% from 'invoices/_costs_macros.html' import other_currency %}
 {% set item = line.item %}
 <div class="draft-line border-t border-border-light dark:border-border-dark p-4" id="line-{{ item.id }}" data-line-id="{{ item.id }}" data-kind="{{ line.kind }}">
     <form method="POST" action="{{ url_for('invoices.draft_update_line', invoice_id=invoice.id, item_id=item.id) }}" data-line-form id="line-form-{{ item.id }}">
@@ -109,7 +110,7 @@
                     <td class="p-1">{{ row.task }}</td>
                     <td class="p-1 whitespace-pre-line">{{ row.notes }}</td>
                     <td class="p-1 text-right">{{ money(row.hours) }}</td>
-                    <td class="p-1 text-right text-text-muted-light dark:text-text-muted-dark">{{ money(row.rate) }}</td>
+                    <td class="p-1 text-right text-text-muted-light dark:text-text-muted-dark">{% if row.entered_rate %}{{ row.entered_rate }}{{ other_currency(none, invoice.currency_code, row.rate) }}{% else %}{{ money(row.rate) }}{% endif %}</td>
                     <td class="p-1 text-right">{{ money(row.amount) }}</td>
                     <td class="p-1 text-right whitespace-nowrap">
                         <form method="POST" action="{{ url_for('invoices.draft_non_billable_entry', invoice_id=invoice.id, item_id=item.id, entry_id=row.entry.id) }}" class="inline" data-draft-form>

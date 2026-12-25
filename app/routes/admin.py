@@ -42,6 +42,7 @@ from app.utils.auth_method import auth_includes_ldap, auth_includes_oidc, normal
 from app.utils.db import safe_commit
 from app.utils.error_handling import DEFAULT_CLIENT_ERROR, client_error_payload, client_error_response, safe_log
 from app.utils.installation import get_installation_config
+from app.utils.invoice_currency import billed_expenses
 from app.utils.invoice_numbering import sanitize_invoice_pattern, sanitize_invoice_prefix, validate_invoice_pattern
 from app.utils.outbound_url import UnsafeOutboundURL, validate_outbound_url
 from app.utils.permissions import admin_or_permission_required
@@ -3724,16 +3725,9 @@ def pdf_layout_preview():
     except Exception:
         invoice_wrapper.extra_goods = []
 
-    # Convert expenses from Query to list
-    try:
-        if hasattr(invoice, "expenses") and hasattr(invoice.expenses, "all"):
-            invoice_wrapper.expenses = invoice.expenses.all()
-        elif hasattr(invoice, "expenses") and isinstance(invoice.expenses, list):
-            invoice_wrapper.expenses = invoice.expenses
-        else:
-            invoice_wrapper.expenses = []
-    except Exception:
-        invoice_wrapper.expenses = []
+    # Expenses as a list, with their amounts in the currency of the invoice
+    invoice_wrapper.expenses = billed_expenses(invoice)
+    invoice_wrapper.rate_lines = getattr(invoice, "rate_lines", [])  # the sample has none
 
     # Build combined all_line_items for preview (items + extra_goods + expenses) to match PDF export
     all_line_items = []

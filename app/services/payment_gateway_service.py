@@ -201,7 +201,8 @@ class PaymentGatewayService:
             if not safe_commit("update_transaction_status", {"transaction_id": transaction_id}):
                 return {"success": False, "message": "Could not update transaction due to a database error."}
 
-            if status == "completed":
+            # The provider repeats a report until its payment is saved: tell others about it once
+            if status == "completed" and old_status != "completed":
                 emit_event(
                     WebhookEvent.PAYMENT_PROCESSED,
                     {

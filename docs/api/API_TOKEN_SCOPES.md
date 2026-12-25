@@ -280,6 +280,7 @@ curl -X POST https://your-domain.com/api/v1/clients \
 - `GET /api/v1/invoices/{id}/xrechnung` — XRechnung XML
 - `GET /api/v1/invoices/{id}/fatturapa` — FatturaPA XML
 - `GET /api/v1/credit-notes` / `{id}` / `{id}/pdf` / `{id}/ubl` — Credit notes and downloads
+- `GET /api/v1/exchange-rates` — List exchange rates (creating and correcting them needs `admin:all`)
 
 **Use Cases**:
 - Billing dashboards and exports
@@ -306,6 +307,32 @@ curl -X POST "https://your-domain.com/api/v1/clients/42/invoice-unbilled" \
   -H "Authorization: Bearer YOUR_TOKEN" \
   -H "Accept: application/json"
 ```
+
+---
+
+### Payments
+
+#### `read:payments`
+**Grants**: List and view the payments of the invoices the user can access
+
+**Endpoints**:
+- `GET /api/v1/payments` — List payments (optional `invoice_id`)
+- `GET /api/v1/payments/{id}` — Get payment by id
+
+**Use Cases**:
+- Bookkeeping exports
+- Integrations that check whether an invoice is paid
+
+#### `write:payments`
+**Grants**: Record, correct, and delete payments
+
+**Endpoints**:
+- `POST /api/v1/payments` — Record a payment, in the currency of its invoice
+- `PUT` / `PATCH /api/v1/payments/{id}` — Correct a payment
+- `DELETE /api/v1/payments/{id}` — Delete a payment
+
+**Use Cases**:
+- Recording payments from a bank or an accounting system
 
 ---
 
@@ -639,6 +666,8 @@ curl -X POST https://your-domain.com/api/v1/projects \
 | `write:clients` | ✅ | ✅ | ❌ | Manage clients |
 | `read:quotes` | ✅ | ❌ | ❌ | View quotes |
 | `write:quotes` | ✅ | ✅ | ❌ | Manage quotes |
+| `read:payments` | ✅ | ❌ | ❌ | View payments |
+| `write:payments` | ✅ | ✅ | ❌ | Manage payments |
 | `read:reports` | ✅ | ❌ | ❌ | View own reports |
 | `read:users` | ✅ | ❌ | Partial | `/users/me` for all, `/users` admin only |
 | `admin:all` | ✅ | ✅ | ✅ | Full access |

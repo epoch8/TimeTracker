@@ -1,19 +1,78 @@
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+from typing import Any, Dict
 
 from flask import Blueprint, current_app, flash, jsonify, redirect, render_template, request, send_file, url_for
 from flask_babel import gettext as _
+from flask_babel import ngettext
 from flask_login import current_user, login_required
 from sqlalchemy import and_, func, or_
+from sqlalchemy.orm import joinedload
 
 from app import db, log_event, track_event
 from app.models import Client, Invoice, Payment, User
+from app.services.payment_service import (
+    NOT_RECEIVED_STATUSES,
+    PaymentChange,
+    PaymentService,
+    lock_invoice,
+    lock_payment,
+    payment_amount_error,
+    payment_currency,
+    payment_currency_error,
+    payment_update_error,
+)
 from app.utils.db import safe_commit
 from app.utils.excel_export import create_payments_list_excel
-from app.utils.invoice_currency import single_currency_totals, sum_by_currency
+from app.utils.invoice_currency import currency_totals_json, single_currency_totals, sum_by_currency, sum_in_currency
 from app.utils.module_helpers import module_enabled
 
 payments_bp = Blueprint("payments", __name__)
+
+
+def _flash_payment_change(change: PaymentChange) -> bool:
+    """Show what the changed payment did to its invoice. False: nothing was saved, and the message says why."""
+    if change.error:
+        flash(change.error["message"], "error")
+        return False
+    if change.warnings:
+        flash(_("Payment saved, but inventory could not be updated. Please verify stock levels."), "warning")
+    return True
+
+
+def _flash_bulk_result(result: Dict[str, Any]) -> None:
+    """Say why some of the payments changed in bulk stayed as they were."""
+    for message in result["errors"]:
+        flash(message, "error")
+    if result["warnings"]:
+        flash(_("Payment saved, but inventory could not be updated. Please verify stock levels."), "warning")
+    if result["no_permission"]:
+        flash(
+            ngettext(
+                "Skipped %(num)d payment (no permission)",
+                "Skipped %(num)d payments (no permission)",
+                result["no_permission"],
+            ),
+            "warning",
+        )
+    if result["other_currency"]:
+        flash(
+            ngettext(
+                "Skipped %(num)d payment: not in the currency of the invoice",
+                "Skipped %(num)d payments: not in the currency of the invoice",
+                result["other_currency"],
+            ),
+            "warning",
+        )
+    if result["failed"]:
+        flash(
+            ngettext(
+                "%(num)d payment could not be changed. Please check server logs.",
+                "%(num)d payments could not be changed. Please check server logs.",
+                result["failed"],
+            ),
+            "error",
+        )
 
 
 @payments_bp.route("/payments")
@@ -64,10 +123,18 @@ def list_payments():
         query = query.filter(Payment.invoice_id == invoice_id)
 
     # Get payments
+    query = query.options(joinedload(Payment.invoice))
     payments = query.order_by(Payment.payment_date.desc(), Payment.created_at.desc()).all()
 
     # Calculate summary statistics
     total_payments = len(payments)
+
+    # Status breakdown
+    completed_payments = [p for p in payments if p.status == "completed"]
+    pending_payments = [p for p in payments if p.status == "pending"]
+    failed_payments = [p for p in payments if p.status == "failed"]
+    refunded_payments = [p for p in payments if p.status == "refunded"]
+
     amounts = {
         "total_amount": lambda p: p.amount,
         "total_fees": lambda p: p.gateway_fee,
@@ -76,14 +143,7 @@ def list_payments():
         "pending_amount": lambda p: p.amount if p.status == "pending" else 0,
         "refunded_amount": lambda p: p.amount if p.status == "refunded" else 0,
     }
-    by_currency = sum_by_currency(payments, amounts, currency_of=lambda p: p.currency)
-
-    # Status breakdown
-    completed_payments = [p for p in payments if p.status == "completed"]
-    pending_payments = [p for p in payments if p.status == "pending"]
-    failed_payments = [p for p in payments if p.status == "failed"]
-    refunded_payments = [p for p in payments if p.status == "refunded"]
-
+    by_currency = sum_by_currency(payments, amounts)
     summary = {
         "total_payments": total_payments,
         "completed_count": len(completed_payments),
@@ -91,6 +151,7 @@ def list_payments():
         "failed_count": len(failed_payments),
         "refunded_count": len(refunded_payments),
         "by_currency": by_currency,
+        "total": sum_in_currency(payments, amounts, lambda p: p.payment_date, request.args.get("currency")),
         # One number each only while all amounts are in one currency, else None
         **{
             name: None if amount is None else float(amount)
@@ -151,7 +212,7 @@ def create_payment():
         # Get form data
         invoice_id = request.form.get("invoice_id", type=int)
         amount_str = request.form.get("amount", "0").strip()
-        currency = request.form.get("currency", "").strip()
+        currency = request.form.get("currency", "").strip().upper()
         payment_date_str = request.form.get("payment_date", "").strip()
         method = request.form.get("method", "").strip()
         reference = request.form.get("reference", "").strip()
@@ -178,6 +239,7 @@ def create_payment():
             flash(_("You do not have permission to add payments to this invoice"), "error")
             return redirect(url_for("payments.list_payments"))
 
+        lock_invoice(invoice)
         # A cancelled invoice has let go of its hours; a payment must not bring it back as paid
         if invoice.status == "cancelled":
             flash(
@@ -193,8 +255,9 @@ def create_payment():
         # Validate and parse amount
         try:
             amount = Decimal(amount_str)
-            if amount <= 0:
-                flash(_("Payment amount must be greater than zero"), "error")
+            amount_error = payment_amount_error(amount)
+            if amount_error:
+                flash(amount_error, "error")
                 invoices = get_user_invoices()
                 return render_template("payments/create.html", invoices=invoices)
         except (ValueError, InvalidOperation):
@@ -224,6 +287,12 @@ def create_payment():
                 invoices = get_user_invoices()
                 return render_template("payments/create.html", invoices=invoices)
 
+        currency_error = payment_currency_error(invoice, currency)
+        if currency_error and status not in NOT_RECEIVED_STATUSES:
+            flash(currency_error, "error")
+            invoices = get_user_invoices()
+            return render_template("payments/create.html", invoices=invoices, selected_invoice=invoice), 409
+
         # Create payment
         payment = Payment(
             invoice_id=invoice_id,
@@ -244,41 +313,23 @@ def create_payment():
         # Calculate net amount
         payment.calculate_net_amount()
 
+        rows = PaymentService().payment_rows(invoice)
+        outstanding = invoice.outstanding_amount
         db.session.add(payment)
+        change = PaymentService().apply_payment_change(invoice, rows_before=rows, actor_id=current_user.id)
+        if not _flash_payment_change(change):
+            invoices = get_user_invoices()
+            return render_template("payments/create.html", invoices=invoices), 409
 
         # Warn (but allow) when payment exceeds outstanding balance
-        if status == "completed" and amount > invoice.outstanding_amount:
+        if status == "completed" and invoice.payment_status == "overpaid" and amount > outstanding:
             flash(
                 _(
                     "Payment exceeds the outstanding amount of %(outstanding)s. Invoice will be marked overpaid.",
-                    outstanding=invoice.outstanding_amount,
+                    outstanding=outstanding,
                 ),
                 "warning",
             )
-
-        # Update invoice payment tracking if payment is completed
-        if status == "completed":
-            invoice.amount_paid = (invoice.amount_paid or Decimal("0")) + amount
-            invoice.update_payment_status()
-
-            # Fully paid: the invoice becomes paid through transition_status, which bills its time
-            # entries (a draft paid in full included) and reduces stock if configured
-            if invoice.payment_status in ("fully_paid", "overpaid") and invoice.status not in ("paid", "cancelled"):
-                from app.services import InvoiceService
-
-                transition = InvoiceService().transition_status(invoice, "paid", actor_id=current_user.id, force=True)
-                if transition.get("number_error") is not None:
-                    # The draft could not get its number (rolled back): no dialog here
-                    from app.utils.billing_entities import issue_error_text
-
-                    flash(issue_error_text(transition["number_error"]), "error")
-                    invoices = get_user_invoices()
-                    return render_template("payments/create.html", invoices=invoices), 409
-                for warning in transition.get("warnings") or []:
-                    current_app.logger.warning("Payment saved for invoice %s: %s", invoice.id, warning)
-                    flash(
-                        _("Payment saved, but inventory could not be updated. Please verify stock levels."), "warning"
-                    )
 
         if not safe_commit("create_payment", {"invoice_id": invoice_id, "amount": float(amount)}):
             flash(_("Could not create payment due to a database error. Please check server logs."), "error")
@@ -332,13 +383,13 @@ def edit_payment(payment_id):
         return redirect(url_for("payments.list_payments"))
 
     if request.method == "POST":
-        # Store old amount for invoice update
-        old_amount = payment.amount
-        old_status = payment.status
+        invoice = payment.invoice
+        lock_payment(payment)
 
         # Get form data
         amount_str = request.form.get("amount", "0").strip()
-        currency = request.form.get("currency", "").strip()
+        # A form without a currency keeps the payment's own: 1,000 GEL must not become 1,000 EUR
+        currency = request.form.get("currency", "").strip().upper() or payment.currency
         payment_date_str = request.form.get("payment_date", "").strip()
         method = request.form.get("method", "").strip()
         reference = request.form.get("reference", "").strip()
@@ -350,8 +401,9 @@ def edit_payment(payment_id):
         # Validate and parse amount
         try:
             amount = Decimal(amount_str)
-            if amount <= 0:
-                flash(_("Payment amount must be greater than zero"), "error")
+            amount_error = payment_amount_error(amount)
+            if amount_error:
+                flash(amount_error, "error")
                 return render_template("payments/edit.html", payment=payment)
         except (ValueError, InvalidOperation):
             flash(_("Invalid payment amount"), "error")
@@ -376,9 +428,16 @@ def edit_payment(payment_id):
                 flash(_("Invalid gateway fee amount"), "error")
                 return render_template("payments/edit.html", payment=payment)
 
+        currency_error = payment_update_error(payment, amount, currency, status)
+        if currency_error:
+            flash(currency_error, "error")
+            return render_template("payments/edit.html", payment=payment), 409
+
+        rows = PaymentService().payment_rows(invoice)
+
         # Update payment
         payment.amount = amount
-        payment.currency = currency if currency else payment.invoice.currency_code
+        payment.currency = currency if currency else invoice.currency_code
         payment.payment_date = payment_date
         payment.method = method if method else None
         payment.reference = reference if reference else None
@@ -391,32 +450,9 @@ def edit_payment(payment_id):
         # Calculate net amount
         payment.calculate_net_amount()
 
-        # Update invoice payment tracking
-        invoice = payment.invoice
-
-        # Adjust invoice amount_paid based on old and new amounts and statuses
-        if old_status == "completed":
-            invoice.amount_paid = (invoice.amount_paid or Decimal("0")) - old_amount
-
-        if status == "completed":
-            invoice.amount_paid = (invoice.amount_paid or Decimal("0")) + amount
-
-        invoice.update_payment_status()
-
-        # Update invoice status (a cancelled invoice keeps its status)
-        if invoice.status == "cancelled":
-            pass
-        elif invoice.payment_status in ("fully_paid", "overpaid") and invoice.status not in ("paid", "cancelled"):
-            from app.services import InvoiceService
-
-            transition = InvoiceService().transition_status(invoice, "paid", actor_id=current_user.id, force=True)
-            if transition.get("number_error") is not None:
-                from app.utils.billing_entities import issue_error_text
-
-                flash(issue_error_text(transition["number_error"]), "error")
-                return redirect(url_for("payments.view_payment", payment_id=payment_id))
-        elif invoice.status == "paid" and invoice.payment_status not in ("fully_paid", "overpaid"):
-            invoice.status = "sent"
+        change = PaymentService().apply_payment_change(invoice, rows_before=rows, actor_id=current_user.id)
+        if not _flash_payment_change(change):
+            return redirect(url_for("payments.view_payment", payment_id=payment_id))
 
         if not safe_commit("edit_payment", {"payment_id": payment_id}):
             flash(_("Could not update payment due to a database error. Please check server logs."), "error")
@@ -448,31 +484,20 @@ def delete_payment(payment_id):
         flash(_("You do not have permission to delete this payment"), "error")
         return redirect(url_for("payments.list_payments"))
 
-    # Store info for invoice update
-    invoice = payment.invoice
-    amount = payment.amount
-    status = payment.status
-
-    # Update invoice payment tracking if payment was completed
-    if status == "completed":
-        invoice.amount_paid = max(Decimal("0"), (invoice.amount_paid or Decimal("0")) - amount)
-        invoice.update_payment_status()
-
-        # Update invoice status if no longer paid
-        if invoice.status == "paid" and invoice.payment_status not in ("fully_paid", "overpaid"):
-            invoice.status = "sent"
-
-    db.session.delete(payment)
-
-    if not safe_commit("delete_payment", {"payment_id": payment_id}):
+    invoice_id = payment.invoice_id
+    result = PaymentService().delete_payment(payment_id, current_user.id)
+    if result.get("error") == "database_error":
         flash(_("Could not delete payment due to a database error. Please check server logs."), "error")
+        return redirect(url_for("payments.view_payment", payment_id=payment_id))
+    if not result["success"]:
+        flash(result["message"], "error")
         return redirect(url_for("payments.view_payment", payment_id=payment_id))
 
     # Track event
-    track_event(current_user.id, "payment_deleted", properties={"payment_id": payment_id, "invoice_id": invoice.id})
+    track_event(current_user.id, "payment_deleted", properties={"payment_id": payment_id, "invoice_id": invoice_id})
 
     flash(_("Payment deleted successfully"), "success")
-    return redirect(url_for("invoices.view_invoice", invoice_id=invoice.id))
+    return redirect(url_for("invoices.view_invoice", invoice_id=invoice_id))
 
 
 @payments_bp.route("/payments/bulk-delete", methods=["POST"])
@@ -480,63 +505,21 @@ def delete_payment(payment_id):
 @module_enabled("payments")
 def bulk_delete_payments():
     """Delete multiple payments at once"""
-    payment_ids = request.form.getlist("payment_ids[]")
+    payment_ids = request.form.getlist("payment_ids[]", type=int)
 
     if not payment_ids:
         flash(_("No payments selected for deletion"), "warning")
         return redirect(url_for("payments.list_payments"))
 
-    deleted_count = 0
-    skipped_count = 0
-    errors = []
+    result = PaymentService().change_in_bulk(payment_ids, current_user.id, current_user.is_admin)
+    if not result["success"]:
+        flash(_("Could not delete payments due to a database error. Please check server logs."), "error")
+        return redirect(url_for("payments.list_payments"))
 
-    for payment_id_str in payment_ids:
-        try:
-            payment_id = int(payment_id_str)
-            payment = Payment.query.get(payment_id)
-
-            if not payment:
-                continue
-
-            # Check permissions
-            if not current_user.is_admin and payment.invoice.created_by != current_user.id:
-                skipped_count += 1
-                errors.append(f"Payment #{payment_id_str}: No permission")
-                continue
-
-            # Store info for invoice update
-            invoice = payment.invoice
-            amount = payment.amount
-            status = payment.status
-
-            # Update invoice payment tracking if payment was completed
-            if status == "completed":
-                invoice.amount_paid = max(Decimal("0"), (invoice.amount_paid or Decimal("0")) - amount)
-                invoice.update_payment_status()
-
-                # Update invoice status if no longer paid
-                if invoice.status == "paid" and invoice.payment_status not in ("fully_paid", "overpaid"):
-                    invoice.status = "sent"
-
-            db.session.delete(payment)
-            deleted_count += 1
-
-        except Exception as e:
-            skipped_count += 1
-            errors.append(f"ID {payment_id_str}: {str(e)}")
-
-    # Commit all deletions
-    if deleted_count > 0:
-        if not safe_commit("bulk_delete_payments", {"count": deleted_count}):
-            flash(_("Could not delete payments due to a database error. Please check server logs."), "error")
-            return redirect(url_for("payments.list_payments"))
-
-    # Show appropriate messages
+    deleted_count = result["changed"]
     if deleted_count > 0:
         flash(f'Successfully deleted {deleted_count} payment{"s" if deleted_count != 1 else ""}', "success")
-
-    if skipped_count > 0:
-        flash(f'Skipped {skipped_count} payment{"s" if skipped_count != 1 else ""}: {"; ".join(errors[:3])}', "warning")
+    _flash_bulk_result(result)
 
     return redirect(url_for("payments.list_payments"))
 
@@ -546,7 +529,7 @@ def bulk_delete_payments():
 @module_enabled("payments")
 def bulk_update_status():
     """Update status for multiple payments at once"""
-    payment_ids = request.form.getlist("payment_ids[]")
+    payment_ids = request.form.getlist("payment_ids[]", type=int)
     new_status = request.form.get("status", "").strip()
 
     if not payment_ids:
@@ -559,84 +542,18 @@ def bulk_update_status():
         flash(_("Invalid status value"), "error")
         return redirect(url_for("payments.list_payments"))
 
-    from app.services import InvoiceService
-    from app.utils.billing_entities import issue_error_text
+    result = PaymentService().change_in_bulk(payment_ids, current_user.id, current_user.is_admin, new_status)
+    if not result["success"]:
+        flash(_("Could not update payments due to a database error"), "error")
+        return redirect(url_for("payments.list_payments"))
 
-    updated_count = 0
-    skipped_count = 0
-
-    for payment_id_str in payment_ids:
-        savepoint = None
-        try:
-            payment_id = int(payment_id_str)
-            payment = Payment.query.get(payment_id)
-
-            if not payment:
-                continue
-
-            # Check permissions
-            if not current_user.is_admin and payment.invoice.created_by != current_user.id:
-                skipped_count += 1
-                continue
-
-            # A savepoint per payment: one whose draft invoice cannot get its number is left as it was,
-            # the others go on
-            savepoint = db.session.begin_nested()
-            old_status = payment.status
-            payment.status = new_status
-
-            # Update invoice payment tracking if status changed to/from completed
-            invoice = payment.invoice
-            if old_status == "completed" and new_status != "completed":
-                # Payment was completed but now isn't - subtract from invoice
-                invoice.amount_paid = max(Decimal("0"), (invoice.amount_paid or Decimal("0")) - payment.amount)
-                invoice.update_payment_status()
-            elif old_status != "completed" and new_status == "completed":
-                # Payment is now completed - add to invoice
-                invoice.amount_paid = (invoice.amount_paid or Decimal("0")) + payment.amount
-                invoice.update_payment_status()
-
-            # Update invoice status if no longer paid
-            if old_status == "completed" and new_status != "completed":
-                if invoice.status == "paid" and invoice.payment_status not in ("fully_paid", "overpaid"):
-                    invoice.status = "sent"
-            # The other way round: paid in full now, as when the payment is recorded or edited
-            elif old_status != "completed" and new_status == "completed":
-                if invoice.payment_status in ("fully_paid", "overpaid") and invoice.status not in ("paid", "cancelled"):
-                    transition = InvoiceService().transition_status(
-                        invoice, "paid", actor_id=current_user.id, force=True, rollback_on_number_error=False
-                    )
-                    if transition.get("number_error") is not None:
-                        savepoint.rollback()
-                        flash(issue_error_text(transition["number_error"]), "error")
-                        continue
-                    for warning in transition.get("warnings") or []:
-                        current_app.logger.warning("Payment saved for invoice %s: %s", invoice.id, warning)
-                        flash(
-                            _("Payment saved, but inventory could not be updated. Please verify stock levels."),
-                            "warning",
-                        )
-
-            savepoint.commit()
-            updated_count += 1
-
-        except Exception:
-            if savepoint is not None and savepoint.is_active:
-                savepoint.rollback()
-            skipped_count += 1
-
+    updated_count = result["changed"]
     if updated_count > 0:
-        if not safe_commit("bulk_update_payment_status", {"count": updated_count, "status": new_status}):
-            flash(_("Could not update payments due to a database error"), "error")
-            return redirect(url_for("payments.list_payments"))
-
         flash(
             f'Successfully updated {updated_count} payment{"s" if updated_count != 1 else ""} to {new_status}',
             "success",
         )
-
-    if skipped_count > 0:
-        flash(f'Skipped {skipped_count} payment{"s" if skipped_count != 1 else ""} (no permission)', "warning")
+    _flash_bulk_result(result)
 
     return redirect(url_for("payments.list_payments"))
 
@@ -669,42 +586,34 @@ def payment_stats():
         except ValueError:
             pass
 
-    payments = query.all()
+    payments = query.options(joinedload(Payment.invoice)).all()
 
     # Calculate statistics
+    amounts = {
+        "total_amount": lambda p: p.amount,
+        "total_fees": lambda p: p.gateway_fee,
+        "total_net": lambda p: p.net_amount or p.amount,
+    }
     stats = {
         "total_payments": len(payments),
-        "total_amount": float(sum(p.amount for p in payments)),
-        "total_fees": float(sum(p.gateway_fee or Decimal("0") for p in payments)),
-        "total_net": float(sum(p.net_amount or p.amount for p in payments)),
-        "by_method": {},
-        "by_status": {},
-        "by_month": {},
+        **currency_totals_json(sum_by_currency(payments, amounts), amounts),
     }
 
-    # Group by payment method
-    for payment in payments:
-        method = payment.method or "Unknown"
-        if method not in stats["by_method"]:
-            stats["by_method"][method] = {"count": 0, "amount": 0}
-        stats["by_method"][method]["count"] += 1
-        stats["by_method"][method]["amount"] += float(payment.amount)
-
-    # Group by status
-    for payment in payments:
-        status = payment.status
-        if status not in stats["by_status"]:
-            stats["by_status"][status] = {"count": 0, "amount": 0}
-        stats["by_status"][status]["count"] += 1
-        stats["by_status"][status]["amount"] += float(payment.amount)
-
-    # Group by month
-    for payment in payments:
-        month_key = payment.payment_date.strftime("%Y-%m")
-        if month_key not in stats["by_month"]:
-            stats["by_month"][month_key] = {"count": 0, "amount": 0}
-        stats["by_month"][month_key]["count"] += 1
-        stats["by_month"][month_key]["amount"] += float(payment.amount)
+    # Group by payment method, status and month
+    groupings = {
+        "by_method": lambda p: p.method or "Unknown",
+        "by_status": lambda p: p.status,
+        "by_month": lambda p: p.payment_date.strftime("%Y-%m"),
+    }
+    amount = {"amount": lambda p: p.amount}
+    for name, group_of in groupings.items():
+        groups = {}
+        for payment in payments:
+            groups.setdefault(group_of(payment), []).append(payment)
+        stats[name] = {
+            key: {"count": len(group), **currency_totals_json(sum_by_currency(group, amount), amount)}
+            for key, group in groups.items()
+        }
 
     return jsonify(stats)
 
@@ -757,7 +666,7 @@ def export_payments_excel():
     payments = query.order_by(Payment.payment_date.desc()).all()
 
     # Create Excel file
-    output, filename = create_payments_list_excel(payments)
+    output, filename = create_payments_list_excel(payments, request.args.get("currency"))
 
     # Track Excel export event
     log_event("export.excel", user_id=current_user.id, export_type="payments_list", num_rows=len(payments))
@@ -799,13 +708,17 @@ def refund_payment(payment_id):
 
         gateway_service = PaymentGatewayService()
         gateway = gateway_service.get_active_gateway(provider=payment.method)
+        refund_error = PaymentService.gateway_refund_error(payment) if gateway else None
+        if refund_error:
+            flash(refund_error, "error")
+            return redirect(url_for("payments.view_payment", payment_id=payment_id))
         if gateway:
             try:
                 provider_impl = get_provider(gateway)
                 result = provider_impl.refund(
                     gateway_transaction_id=payment.gateway_transaction_id,
                     amount=payment.amount,
-                    currency=payment.currency or "EUR",
+                    currency=payment_currency(payment.currency, payment.invoice),
                     reason=reason,
                 )
                 if not result.get("success"):
@@ -820,8 +733,6 @@ def refund_payment(payment_id):
                 return redirect(url_for("payments.view_payment", payment_id=payment_id))
 
     # Mark payment as refunded via PaymentService to keep ledger correct
-    from app.services.payment_service import PaymentService
-
     update_result = PaymentService().update_payment(payment_id, current_user.id, status="refunded")
     if not update_result.get("success"):
         flash(_("Could not update payment status: %(msg)s", msg=update_result.get("message", "")), "error")

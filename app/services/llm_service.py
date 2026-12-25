@@ -21,7 +21,7 @@ from app.models.time_entry import local_now
 from app.services.ai_suggestion_service import AISuggestionService
 from app.services.task_service import task_assigned_to_user_clause
 from app.services.time_tracking_service import TimeTrackingService
-from app.utils.scope_filter import user_can_access_project
+from app.utils.scope_filter import projects_with_hidden_rates, user_can_access_project
 
 logger = logging.getLogger(__name__)
 
@@ -256,6 +256,7 @@ class LLMService:
         projects = []
         if project_ids:
             projects = Project.query.filter(Project.id.in_(project_ids)).limit(30).all()
+        without_budget = projects_with_hidden_rates(user, project_ids)
 
         deterministic_suggestions = AISuggestionService().get_time_entry_suggestions(user.id, limit=5)
         total_seconds = sum(entry.duration_seconds or 0 for entry in recent_entries if entry.end_time is not None)
@@ -270,7 +271,7 @@ class LLMService:
             "active_timer": self._entry_dict(active_timer) if active_timer else None,
             "recent_entries": [self._entry_dict(entry) for entry in recent_entries],
             "assigned_tasks": [self._task_dict(task) for task in tasks],
-            "projects": [self._project_dict(project) for project in projects],
+            "projects": [self._project_dict(project, project.id not in without_budget) for project in projects],
             "deterministic_suggestions": deterministic_suggestions,
         }
         return context
@@ -626,7 +627,7 @@ class LLMService:
             "estimated_hours": task.estimated_hours,
         }
 
-    def _project_dict(self, project: Project) -> Dict[str, Any]:
+    def _project_dict(self, project: Project, show_budget: bool = True) -> Dict[str, Any]:
         return {
             "id": project.id,
             "name": project.name,
@@ -634,5 +635,7 @@ class LLMService:
             "status": project.status,
             "estimated_hours": project.estimated_hours,
             "actual_hours": project.actual_hours,
-            "budget_amount": float(project.budget_amount) if project.budget_amount is not None else None,
+            "budget_amount": (
+                float(project.budget_amount) if show_budget and project.budget_amount is not None else None
+            ),
         }

@@ -87,7 +87,7 @@ def create_from_invoice(invoice_id):
     mode = request.form.get("mode", "full")  # full | amount
     reason = (request.form.get("reason") or "").strip()
 
-    from app.services.credit_note_service import CreditNoteService
+    from app.services.credit_note_service import CreditNoteError, CreditNoteService
 
     try:
         if mode == "full":
@@ -108,6 +108,10 @@ def create_from_invoice(invoice_id):
 
         flash(_("Credit note %(cn)s created.", cn=cn.credit_number), "success")
         return redirect(url_for("credit_notes.view_credit_note", cn_id=cn.id))
+    except CreditNoteError as exc:
+        db.session.rollback()
+        flash(str(exc), "error")
+        return redirect(url_for("invoices.view_invoice", invoice_id=invoice_id))
     except Exception:
         db.session.rollback()
         logger.exception("Failed to create credit note for invoice %s", sanitize_log_value(invoice_id))
@@ -149,9 +153,14 @@ def issue_credit_note(cn_id):
         flash(_("Credit note is already issued."), "warning")
         return redirect(url_for("credit_notes.view_credit_note", cn_id=cn_id))
 
-    from app.services.credit_note_service import CreditNoteService
+    from app.services.credit_note_service import CreditNoteError, CreditNoteService
 
-    CreditNoteService.issue_credit_note(cn)
+    try:
+        CreditNoteService.issue_credit_note(cn, actor_id=current_user.id)
+    except CreditNoteError as exc:
+        db.session.rollback()
+        flash(str(exc), "error")
+        return redirect(url_for("credit_notes.view_credit_note", cn_id=cn_id))
     db.session.commit()
     flash(_("Credit note %(cn)s issued.", cn=cn.credit_number), "success")
     return redirect(url_for("credit_notes.view_credit_note", cn_id=cn_id))

@@ -55,6 +55,10 @@
             <dt class="text-text-muted-light dark:text-text-muted-dark">{{ _('Issued') }}</dt><dd>{{ invoice.issue_date|format_date }}</dd>
             <dt class="text-text-muted-light dark:text-text-muted-dark">{{ _('Due') }}</dt><dd>{{ invoice.due_date|format_date }}</dd>
             <dt class="text-text-muted-light dark:text-text-muted-dark">{{ _('Currency') }}</dt><dd>{{ invoice.currency_code }}</dd>
+            {% for rate in invoice.rate_lines %}
+            <dt class="text-text-muted-light dark:text-text-muted-dark">{{ _('Exchange rate') }}</dt>
+            <dd>{{ rate.text }} · {% if rate.day %}{{ _('rate of %(day)s', day=rate.day|format_date) }}{% else %}{{ _('entered by hand') }}{% endif %}</dd>
+            {% endfor %}
             <dt class="text-text-muted-light dark:text-text-muted-dark">{{ _('VAT') }}</dt>
             <dd>
                 {{ (invoice.vat_category or 'S')|upper }} · {{ "%.2f"|format(invoice.tax_rate or 0) }}%
@@ -69,7 +73,8 @@
     <div class="bg-card-light dark:bg-card-dark rounded-xl shadow-xl border border-border-light dark:border-border-dark max-w-lg w-full p-6">
         <h3 id="stepOneTitle" class="text-lg font-semibold mb-3">{{ _('Back to step 1?') }}</h3>
         <div class="text-sm space-y-2">
-            <p>{{ _('%(hours)s h on this draft go back to Unbilled and are collected again from the new period and projects.', hours=tracked_text) }}</p>
+            <p>{{ _('Another currency, date or exchange rate keeps the lines and your edits.') }}</p>
+            <p>{{ _('With another period or other projects, %(hours)s h on this draft go back to Unbilled and are collected again.', hours=tracked_text) }}</p>
             {% if edited_lines %}
             <p>{{ ngettext('Hours lines are rebuilt: your edits to %(num)d line are lost:', 'Hours lines are rebuilt: your edits to %(num)d lines are lost:', edited_lines|length) }}</p>
             <ul class="list-disc list-inside text-text-muted-light dark:text-text-muted-dark">
@@ -80,7 +85,7 @@
             {% endif %}
             <p>{{ _('Lines you added by hand stay. Non-billable marks stay.') }}</p>
             <p>{{ _('Entries you took off with × are collected again if they fall in the new period.') }}</p>
-            <p>{{ _('With another period or other projects, expenses and costs are collected again too; cost lines are rebuilt.') }}</p>
+            <p>{{ _('Expenses and costs are collected again too; cost lines are rebuilt.') }}</p>
         </div>
         <div class="flex justify-end gap-2 mt-5">
             <button type="button" class="btn btn-secondary" data-close-dialog="stepOneDialog">{{ _('Stay on the draft') }}</button>

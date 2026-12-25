@@ -14,6 +14,9 @@ from app.utils.api_responses import error_response, validation_error_response
 
 api_v1_payments_bp = Blueprint("api_v1_payments", __name__, url_prefix="/api/v1")
 
+# Any other refusal is 400
+ERROR_STATUS_CODES = {"invoice_cancelled": 409, "currency_mismatch": 409, "database_error": 500}
+
 
 def _load_payment_for_api(payment_id: int):
     from sqlalchemy.orm import joinedload
@@ -117,8 +120,11 @@ def create_payment():
         status=data.get("status", "completed"),
     )
     if not result.get("success"):
-        status = 409 if result.get("error") == "invoice_cancelled" else 400
-        return jsonify({"error": result.get("message", "Could not create payment")}), status
+        return error_response(
+            result.get("message", "Could not create payment"),
+            error_code=result.get("error"),
+            status_code=ERROR_STATUS_CODES.get(result.get("error"), 400),
+        )
     try:
         from app.utils.integration_sync_hooks import trigger_payment_sync
 
@@ -158,7 +164,11 @@ def update_payment(payment_id):
     payment_service = PaymentService()
     result = payment_service.update_payment(payment_id=payment_id, user_id=g.api_user.id, **update_kwargs)
     if not result.get("success"):
-        return error_response(result.get("message", "Could not update payment"), status_code=400)
+        return error_response(
+            result.get("message", "Could not update payment"),
+            error_code=result.get("error"),
+            status_code=ERROR_STATUS_CODES.get(result.get("error"), 400),
+        )
     return jsonify({"message": "Payment updated successfully", "payment": result["payment"].to_dict()})
 
 
@@ -177,5 +187,9 @@ def delete_payment(payment_id):
     payment_service = PaymentService()
     result = payment_service.delete_payment(payment_id=payment_id, user_id=g.api_user.id)
     if not result.get("success"):
-        return error_response(result.get("message", "Could not delete payment"), status_code=400)
+        return error_response(
+            result.get("message", "Could not delete payment"),
+            error_code=result.get("error"),
+            status_code=ERROR_STATUS_CODES.get(result.get("error"), 400),
+        )
     return jsonify({"message": "Payment deleted successfully"})

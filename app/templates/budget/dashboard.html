@@ -128,13 +128,16 @@
                     <td class="p-4" data-label="Project">
                         <strong>{{ project.project_name }}</strong>
                     </td>
-                    <td class="p-4" data-label="Budget">{{ project.budget_amount|format_currency }}</td>
-                    <td class="p-4" data-label="Consumed">{{ project.consumed_amount|format_currency }}</td>
+                    <td class="p-4" data-label="Budget">{{ project.budget_amount|format_currency(project.currency_code) }}</td>
+                    <td class="p-4" data-label="Consumed">
+                        {{ project.consumed_amount|format_currency(project.currency_code) }}
+                        {% if project.currency_code %}{% with not_counted = project.costs_not_counted %}{% include 'components/_amounts_not_counted.html' %}{% endwith %}{% endif %}
+                    </td>
                     <td class="p-4" data-label="Remaining">
                         {% if project.remaining_amount >= 0 %}
-                        <span class="text-green-600 dark:text-green-400">{{ project.remaining_amount|format_currency }}</span>
+                        <span class="text-green-600 dark:text-green-400">{{ project.remaining_amount|format_currency(project.currency_code) }}</span>
                         {% else %}
-                        <span class="text-red-600 dark:text-red-400">{{ project.remaining_amount|abs|format_currency }} {{ _('over') }}</span>
+                        <span class="text-red-600 dark:text-red-400">{{ project.remaining_amount|abs|format_currency(project.currency_code) }} {{ _('over') }}</span>
                         {% endif %}
                     </td>
                     <td class="p-4" data-label="Progress">

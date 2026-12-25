@@ -16,11 +16,32 @@
 </div>
 {% endmacro %}
 
-{# Amounts of `sum_by_currency`: the bare number for one currency, one "CODE amount" line each for several #}
-{% macro currency_amounts(by_currency, key, line_class='text-lg') -%}
-{%- if by_currency|length > 1 -%}
-{%- for code, row in by_currency.items() %}<span class="block {{ line_class }}">{{ code }} {{ "%.2f"|format(row[key]) }}</span>{% endfor -%}
+{# Amounts of `sum_by_currency`: the bare number for one currency, one "CODE amount" line each for several.
+   `total`, of `sum_in_currency`: above these lines, all of them in one currency, and that it is converted #}
+{% macro currency_amounts(by_currency, key, total=None, line_class='text-lg') -%}
+{%- set in_one = total.amounts if total and total.converted else none -%}
+{%- if in_one %}<span class="block text-xl font-bold">{{ total.currency }} {{ "%.2f"|format(in_one[key]) }}</span><span class="block text-xs font-normal text-text-muted-light dark:text-text-muted-dark">{{ _('converted at exchange rates') }}</span>{% endif -%}
+{%- if by_currency|length > 1 or in_one -%}
+{%- for code, row in by_currency.items() %}<span class="block {{ 'text-sm font-normal text-text-muted-light dark:text-text-muted-dark' if in_one else line_class }}">{{ code }} {{ "%.2f"|format(row[key]) }}</span>{% endfor -%}
 {%- else -%}
 {%- for row in by_currency.values() %}{{ "%.2f"|format(row[key]) }}{% else %}{{ "%.2f"|format(0) }}{% endfor -%}
+{%- endif -%}
+{%- endmacro %}
+
+{# The same with the symbol of the currency before the number, when there is one currency. `default`: with no amounts #}
+{% macro currency_amounts_with_symbol(by_currency, key, default, total=None, line_class='text-lg') -%}
+{%- if by_currency|length < 2 and not (total and total.converted and total.amounts) -%}
+{%- set code = by_currency|first or default -%}
+{{ code|currency_symbol }}{{ " " if code|currency_symbol == code }}
+{%- endif -%}
+{{ currency_amounts(by_currency, key, total, line_class) }}
+{%- endmacro %}
+
+{# `currency_amounts` with one currency shown by `format_currency`: symbol and thousands separator. `default`: with no amounts #}
+{% macro currency_amounts_formatted(by_currency, key, default) -%}
+{%- if by_currency|length > 1 -%}
+{{ currency_amounts(by_currency, key) }}
+{%- else -%}
+{{ (by_currency.values()|first or {})[key]|default(0)|format_currency(by_currency|first or default) }}
 {%- endif -%}
 {%- endmacro %}

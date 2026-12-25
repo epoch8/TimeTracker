@@ -8,6 +8,7 @@ from flask import Blueprint, flash, jsonify, redirect, render_template, request,
 from flask_babel import gettext as _
 from flask_login import current_user, login_required
 
+from app import csrf
 from app.models import Invoice
 from app.services.checkout_service import CheckoutService
 from app.services.payment_gateway_service import PaymentGatewayService
@@ -97,8 +98,13 @@ def pay_invoice(invoice_id):
 
 
 @payment_gateways_bp.route("/payment-gateways/stripe/webhook", methods=["POST"])
+@csrf.exempt
 def stripe_webhook():
-    """Handle Stripe webhook"""
+    """Handle Stripe webhook.
+
+    CSRF-exempt (machine-to-machine): the signature of Stripe confirms the sender, and without a
+    ``webhook_secret`` every message is refused.
+    """
     gateway = PaymentGatewayService().get_active_gateway(provider="stripe")
     if not gateway:
         return jsonify({"error": "Gateway not found"}), 404

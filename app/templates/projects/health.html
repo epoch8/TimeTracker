@@ -26,6 +26,7 @@
     {{ info_card(_("Hours remaining"), ("%.1f"|format(health.hours.remaining) if health.hours.remaining is not none else '—'), _("Budgeted vs tracked")) }}
     {{ info_card(_("Milestones"), _("%(upcoming)s upcoming / %(missed)s missed", upcoming=health.milestones.upcoming, missed=health.milestones.missed), _("%(completed)s completed", completed=health.milestones.completed)) }}
 </div>
+{% with not_counted = health.budget.amounts_not_counted %}{% include 'components/_amounts_not_counted.html' %}{% endwith %}
 
 <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
     <div class="lg:col-span-2 bg-card-light dark:bg-card-dark p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm">

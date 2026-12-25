@@ -47,7 +47,7 @@ The Payment model includes the following fields:
 2. Select the invoice (if not pre-selected)
 3. Enter payment details:
    - **Amount**: Payment amount received
-   - **Currency**: Currency code (defaults to invoice currency)
+   - **Currency**: Always the currency of the invoice, see [Payments in another currency](#payments-in-another-currency)
    - **Payment Date**: Date payment was received
    - **Payment Method**: Select from available methods
    - **Status**: Payment status (default: completed)
@@ -68,7 +68,7 @@ Navigate to **Payments** to see all payments. The list view includes:
   - Total payment amount
   - Completed payments count and amount
   - Total gateway fees
-  - With payments in several currencies, one amount per currency (never added together)
+  - With payments in several currencies, one amount per currency and above them a total in the currency chosen under **Total in**, see [One total for several currencies](INVOICE_FEATURE_README.md#one-total-for-several-currencies)
 - Filterable table with:
   - Payment ID
   - Invoice number (clickable)
@@ -134,9 +134,19 @@ Each invoice view now includes a Payment History section showing:
 Invoices display:
 
 - **Total Amount**: Invoice total
-- **Amount Paid**: Sum of completed payments
-- **Outstanding Amount**: Remaining balance
-- **Payment Status**: Badge showing payment status (unpaid, partially paid, fully paid)
+- **Amount Paid**: Sum of completed payments, or the amount recorded with **Mark as paid**
+- **Outstanding Amount**: Remaining balance, less issued credit notes. A draft credit note does not count. Earlier versions counted it: after the update, open the drafts that your clients already have (listed at `/credit-notes/`) and press **Issue**, or their amounts are owed again
+- **Payment Status**: Badge showing payment status (unpaid, partially paid, fully paid, overpaid)
+
+A payment recorded after **Mark as paid** is part of the marked amount: it is not counted twice, and the invoice stays paid in full even if the payment is smaller. Refunding it takes its amount off again and reopens the invoice.
+
+#### Payments in another currency
+
+Amounts are never converted, so a payment counts only in the currency of its invoice. Either correct the invoice into the other currency and check its prices, or record the amount in the invoice currency and mention the original one in the notes.
+
+When a payment provider has already taken the money in another currency, the payment is kept as **pending** and marked "Other currency, not counted". Enter its amount in the invoice currency to count it. To refund it later, use your account at the provider, then change its status to **refunded**.
+
+A draft invoice with completed payments keeps its currency. Delete the payments or set them to pending first.
 
 ## Payment Methods
 
@@ -228,6 +238,7 @@ Returns JSON with:
 - Breakdown by payment method
 - Breakdown by status
 - Monthly statistics
+- `by_currency`, for the totals and in each breakdown item: the same amounts for each currency code. With several currencies, the single numbers next to it (`total_amount`, `total_fees`, `total_net`, `amount`) are `null`
 
 ## Database Schema
 

@@ -244,3 +244,32 @@ def test_refund_leaves_an_overdue_invoice_overdue(client, api_token, setup_invoi
 
     invoice = _reload(invoice_id)
     assert (invoice.status, invoice.payment_status) == ("overdue", "unpaid")
+
+
+def test_other_currency_is_a_conflict(client, api_token, setup_invoice):
+    """1,000 GEL does not pay 1,000 EUR; without a currency the payment is in the one of the invoice"""
+    invoice_id = _sent_invoice(setup_invoice)
+    body = {"invoice_id": invoice_id, "amount": 1000}
+
+    r = client.post("/api/v1/payments", headers=_auth(api_token), json={**body, "currency": "GEL"})
+    assert (r.status_code, r.get_json()["error_code"]) == (409, "currency_mismatch")
+    assert _reload(invoice_id).amount_paid == Decimal("0")
+
+    url = f"/api/v1/payments/{_pay(client, api_token, invoice_id, 1000)}"
+    r = client.patch(url, headers=_auth(api_token), json={"currency": "GEL"})
+    assert (r.status_code, r.get_json()["error_code"]) == (409, "currency_mismatch")
+    r = client.patch(url, headers=_auth(api_token), json={"currency": "", "notes": "Checked"})
+    assert (r.status_code, r.get_json()["payment"]["currency"]) == (200, "EUR")
+
+
+@pytest.mark.parametrize("amount", [-500, "0.001", "NaN", "Infinity", 100000000])
+def test_payment_amount_must_be_a_positive_number(client, api_token, setup_invoice, amount):
+    invoice_id = _sent_invoice(setup_invoice)
+    payment_id = _pay(client, api_token, invoice_id, 400)
+    body = {"invoice_id": invoice_id, "amount": amount}
+    answers = [
+        client.post("/api/v1/payments", headers=_auth(api_token), json=body),
+        client.patch(f"/api/v1/payments/{payment_id}", headers=_auth(api_token), json=body),
+    ]
+    assert [r.status_code for r in answers] == [400, 400]
+    assert _reload(invoice_id).amount_paid == Decimal("400")

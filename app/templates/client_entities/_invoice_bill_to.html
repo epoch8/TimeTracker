@@ -25,6 +25,7 @@ document.addEventListener('DOMContentLoaded', function () {
     var mode = block.dataset.mode;
     var keep = block.dataset.keep === '1';  // the form came back with an error: keep what was posted
     var data = JSON.parse(document.getElementById('billToData').textContent || '{}');
+    if (keep) data.current = block.dataset.posted || null;
     var field = document.getElementById('billToField');
     var previewWrap = document.getElementById('billToPreviewWrap');
     var sel = document.getElementById('client_entity_id');
@@ -124,7 +125,6 @@ document.addEventListener('DOMContentLoaded', function () {
         };
         if (projectSel) projectSel.addEventListener('change', function () { setTimeout(applyProject, 0); });
         if (keep) {
-            data.current = block.dataset.posted || null;
             setTimeout(function () { rebuild(false); }, 0);
         } else {
             setTimeout(applyProject, 0);

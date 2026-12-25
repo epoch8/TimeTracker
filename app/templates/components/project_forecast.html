@@ -8,7 +8,7 @@
 <div id="projectForecast-{{ project.id }}"
      class="bg-card-light dark:bg-card-dark p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm animated-card mt-6"
      data-project-id="{{ project.id }}"
-     data-currency-symbol="{{ (currency or 'EUR')|currency_symbol }}"
+     data-currency-symbol="{{ (project.effective_currency or currency or 'EUR')|currency_symbol }}"
      data-ai-enabled="{{ '1' if ai_enabled else '0' }}">
 
     <!-- Header -->

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 from decimal import Decimal
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from sqlalchemy import func, or_
 
@@ -12,6 +12,7 @@ from app.models.time_entry import local_now
 from app.models.time_off import CompanyHoliday, LeaveType, TimeOffRequest, TimeOffRequestStatus
 from app.models.timesheet_period import TimesheetPeriod, TimesheetPeriodStatus
 from app.models.timesheet_policy import TimesheetPolicy
+from app.utils.scope_filter import projects_with_hidden_rates
 
 
 class WorkforceGovernanceService:
@@ -468,11 +469,14 @@ class WorkforceGovernanceService:
         start_date: date,
         end_date: date,
         user_id: Optional[int],
+        viewer: User,
         approved_only: bool = False,
         closed_only: bool = False,
         grouping: str = "week",
     ) -> List[Dict[str, Any]]:
         """Build payroll export rows.
+
+        A row with hours on a project whose rates are hidden from viewer has no rate and no amount.
 
         grouping: week (default ISO week), day, or project.
         Includes richer fields (rate, amount, project_code, employee_id, etc.)
@@ -488,7 +492,10 @@ class WorkforceGovernanceService:
 
         grouping = (grouping or "week").lower()
         rows: Dict[tuple, Dict[str, Any]] = {}
-        for entry in entries_query.all():
+        entries = entries_query.all()
+        hidden = projects_with_hidden_rates(viewer, {entry.project_id for entry in entries})
+        rows_without_amount: Set[tuple] = set()
+        for entry in entries:
             if approved_only or closed_only:
                 period = self.get_or_create_period_for_date(
                     entry.user_id, entry.start_time.date(), period_type="weekly"
@@ -545,6 +552,8 @@ class WorkforceGovernanceService:
                     "cost_center": cost_center,
                 }
 
+            if project_id in hidden:
+                rows_without_amount.add(key)
             h = float(entry.duration_seconds or 0) / 3600.0
             rows[key]["hours"] += h
             if entry.billable:
@@ -555,7 +564,7 @@ class WorkforceGovernanceService:
                 rows[key]["amount"] += h * float(rows[key]["rate"])
 
         out = list(rows.values())
-        for item in out:
+        for key, item in rows.items():
             if grouping != "day":
                 ref = date.fromisocalendar(item["week_year"], item["week_number"], 1)
                 rng = self.resolve_period_range(ref, period_type="weekly")
@@ -567,6 +576,8 @@ class WorkforceGovernanceService:
             item["amount"] = round(item["amount"] or 0.0, 2)
             if item.get("rate") is not None:
                 item["rate"] = round(float(item["rate"]), 2)
+            if key in rows_without_amount:
+                item["rate"] = item["amount"] = None
         out.sort(key=lambda x: (x["week_year"], x["week_number"], x.get("project_code") or "", x["username"] or ""))
         return out
 

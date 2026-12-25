@@ -9,11 +9,10 @@ again when step 1 of a draft is saved with another period, other projects or ano
 from __future__ import annotations
 
 import calendar
-from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from sqlalchemy import and_, exists, func, or_
 from sqlalchemy.orm import joinedload
@@ -24,13 +23,14 @@ from app.models import (
     ClientPrepaidConsumption,
     Expense,
     Invoice,
+    InvoiceItem,
     InvoiceTimeLink,
     Project,
     ProjectCost,
-    RateOverride,
     TimeEntry,
     User,
 )
+from app.services.draft_currency_service import DraftCurrencyChange
 from app.services.invoice_costs_service import (
     COSTS_BY_COST,
     InvoiceCostsService,
@@ -40,11 +40,20 @@ from app.services.invoice_costs_service import (
     expense_statuses,
     normalize_costs_layout,
 )
-from app.services.invoice_time_service import LINE_KIND_MANUAL, LINE_KIND_MANUAL_HOURS, InvoiceTimeService
+from app.services.invoice_fx_service import ConversionError, FxRateMissing, InvoiceFx, TypedRate, entered_rates
+from app.services.invoice_time_service import (
+    LINE_KIND_COST,
+    LINE_KIND_MANUAL,
+    LINE_KIND_MANUAL_HOURS,
+    LINE_KIND_TIME,
+    InvoiceTimeError,
+    InvoiceTimeService,
+)
+from app.utils.hour_rates import RateTable
+from app.utils.invoice_currency import amount_if_known, line_amount
 from app.utils.invoice_time_entry_items import (
     LAYOUT_NONE,
     BillableTimeEntry,
-    EntryRate,
     build_time_entry_lines,
     default_line_template,
     layout_examples,
@@ -148,58 +157,6 @@ def _parse_day(value) -> Optional[date]:
         return None
 
 
-class RateTable:
-    """Hourly rates of many time entries from one query.
-
-    Gives the same answer as ``resolve_entry_rate``: the person's override for the date, the
-    project's override for the date, the project's rate, the client's rate; the client's rate for
-    an entry logged on the client without a project.
-    """
-
-    def __init__(self, project_ids: Iterable[Optional[int]]):
-        ids = sorted({pid for pid in project_ids if pid})
-        self._overrides: Dict[Tuple[int, Optional[int]], List[RateOverride]] = defaultdict(list)
-        if ids:
-            for row in RateOverride.query.filter(RateOverride.project_id.in_(ids)).all():
-                self._overrides[(row.project_id, row.user_id)].append(row)
-        for rows in self._overrides.values():
-            # Latest start first, open start last (``order_by(effective_from.desc().nullslast())``)
-            rows.sort(key=lambda r: (r.effective_from is None, -(r.effective_from or date.min).toordinal(), r.id))
-
-    def _override(self, project_id: int, user_id: Optional[int], on_date: Optional[date]) -> Optional[RateOverride]:
-        for row in self._overrides.get((project_id, user_id), []):
-            if on_date is None:
-                return row
-            if (row.effective_from is None or row.effective_from <= on_date) and (
-                row.effective_to is None or row.effective_to >= on_date
-            ):
-                return row
-        return None
-
-    def __call__(self, entry: TimeEntry) -> EntryRate:
-        project = getattr(entry, "project", None)
-        if project is None:
-            # Logged on the client without a project: the client's rate
-            client = getattr(entry, "client", None)
-            if client is not None and client.default_hourly_rate:
-                return EntryRate(Decimal(client.default_hourly_rate), True)
-            return EntryRate(Decimal("0"), False)
-        on_date = entry.start_time.date() if entry.start_time else None
-        if entry.user_id is not None:
-            row = self._override(project.id, entry.user_id, on_date)
-            if row is not None:
-                return EntryRate(Decimal(row.hourly_rate), True)
-        row = self._override(project.id, None, on_date)
-        if row is not None:
-            return EntryRate(Decimal(row.hourly_rate), True)
-        if project.hourly_rate:
-            return EntryRate(Decimal(project.hourly_rate), True)
-        client = getattr(project, "client_obj", None)
-        if client is not None and client.default_hourly_rate:
-            return EntryRate(Decimal(client.default_hourly_rate), True)
-        return EntryRate(Decimal("0"), False)
-
-
 @dataclass
 class StepOneSelection:
     """What step 1 posts about the hours: client, projects, period, layout and line template.
@@ -228,6 +185,11 @@ class StepOneSelection:
     cost_ids: Optional[List[int]] = None
     cost_seen: List[int] = field(default_factory=list)
     costs_layout: Optional[str] = None
+    # The day of the exchange rates, and those entered for this invoice only
+    issue_date: Optional[date] = None
+    typed_rates: Dict[str, TypedRate] = field(default_factory=dict)
+    # A draft takes the rates that are saved now, and converts what was added to it without conversion
+    renew_rates: bool = False
 
     def __post_init__(self):
         if not self.client_entries_allowed:
@@ -266,6 +228,9 @@ class StepOneSummary:
     costs_total: Decimal = Decimal("0")
     costs_layout: str = COSTS_BY_COST
     cost_lines: int = 0
+    # Exchange rates used, or why amounts cannot be converted yet: then the amounts above are not to be shown
+    rates: Optional[Dict[str, Dict]] = None
+    problem: Optional[InvoiceTimeError] = None
 
 
 @dataclass
@@ -279,6 +244,23 @@ class ExpensesAndCosts:
     layout: str = COSTS_BY_COST
     # Step 1 of a draft: the costs and their layout are those the draft already bills
     costs_unchanged: bool = False
+
+
+def exchange_rate_rows(selection: StepOneSelection, summary: StepOneSummary) -> List[Dict[str, Any]]:
+    """The exchange rates step 1 shows: those in use, and those that a person has to enter.
+
+    ``base`` is the currency whose one unit the field asks for: as in the rate that was found, else as banks publish.
+    """
+    missing = summary.problem if isinstance(summary.problem, FxRateMissing) else None
+    found = missing.found if missing else summary.rates or {}
+    rows = []
+    for code in sorted({*(missing.codes if missing else ()), *found}):
+        typed, rate = selection.typed_rates.get(code), found.get(code)
+        usual = next((base for base in ("EUR", "GBP", "USD") if base in (code, selection.currency)), code)
+        base = typed.base if typed else rate["text"].split()[1] if rate else usual
+        published_on = date.fromisoformat(rate["on"]) if rate and rate["on"] else None
+        rows.append({"code": code, "typed": typed, "found": rate, "base": base, "published_on": published_on})
+    return rows
 
 
 class InvoiceStepOneService:
@@ -531,18 +513,24 @@ class InvoiceStepOneService:
         primary = self.primary_project(selection, projects)
         layout, template = self.time_links.resolve_layout(primary, selection.layout, selection.template)
         result.layout, result.template = layout, template
-        rates = RateTable([e.project_id for e in entries])
-
         prepaid, covered = self.prepaid_plan(client, period, entries, invoice)
         result.prepaid = prepaid
-        billable = []
-        short = 0
-        for entry in entries:
-            hours = _hours(entry.duration_seconds) - covered.get(entry.id, Decimal("0"))
-            if hours > 0:
-                billable.append(BillableTimeEntry(entry=entry, billable_hours=hours))
-            elif not covered.get(entry.id) and entry.duration_seconds:
-                short += 1  # a few seconds: 0.00 h, so no line (as when the draft is made)
+        billable, short = self._billable(entries, covered)
+        extra = self.expenses_and_costs(selection)
+        fx, change = InvoiceFx(selection.currency, selection.issue_date, None), None
+        billed_entries = [b.entry for b in billable] if layout != LAYOUT_NONE else []
+        try:
+            fx, change = self.conversion(selection, billed_entries, extra)
+        except ConversionError as problem:
+            result.problem = problem
+        result.rates = fx.rates
+
+        def net(item: InvoiceItem) -> Decimal:
+            """Net amount of a line of the draft after Save."""
+            return change.amount(item) if change else line_amount(item, fx.rates)
+
+        original_rates = RateTable([e.project_id for e in entries])
+        rates = fx.entry_rates(billed_entries, original_rates)
         if layout != LAYOUT_NONE:
             result.prepaid_hours = sum(covered.values(), Decimal("0"))
             lines = build_time_entry_lines(
@@ -556,7 +544,7 @@ class InvoiceStepOneService:
             )
             result.lines = len(lines.items)
             result.billed_hours = sum((Decimal(item.quantity) for item in lines.items), Decimal("0"))
-            result.amount = sum((item.line_net for item in lines.items), Decimal("0")).quantize(HOURS)
+            result.amount = sum((line_amount(item, fx.rates) for item in lines.items), Decimal("0")).quantize(HOURS)
             entry_projects = {e.id: e.project_id for e in entries}
             names = {p.id: p.name for p in projects}
             short += len(lines.short_entry_ids)
@@ -580,9 +568,9 @@ class InvoiceStepOneService:
         result.examples = layout_examples(
             billable[:1000],
             template=custom if custom and custom != default_line_template(layout) else None,
-            currency=selection.currency,
+            currency=None if result.problem else selection.currency,
             project_name=primary.name if primary is not None else None,
-            rate_resolver=rates,
+            rate_resolver=rates if billed_entries else original_rates,
         )
 
         if prepaid is not None and selection.collects_hours:
@@ -603,20 +591,22 @@ class InvoiceStepOneService:
                     ],
                 }
             )
-        self._fill_expenses_and_costs(result, selection)
+        self._fill_expenses_and_costs(result, selection, extra, fx, net)
         if invoice is not None:
             if not self.hours_changed(self.draft_selection(invoice), selection):
                 # Same hours: Save leaves the hours lines as they are, edits included
                 current = [item for item in invoice.items.all() if item.kind == "time"]
                 result.lines = len(current)
                 result.billed_hours = sum((Decimal(item.quantity) for item in current), Decimal("0"))
-                result.amount = sum((Decimal(item.line_net) for item in current), Decimal("0")).quantize(HOURS)
+                result.amount = sum((net(item) for item in current), Decimal("0")).quantize(HOURS)
                 result.prepaid_hours = sum(
                     (Decimal(link.hours) for link in invoice.time_links.all() if link.invoice_item_id is None),
                     Decimal("0"),
                 )
+            discount = change.discount if change else Decimal(str(invoice.discount_amount or 0))
+            by_hand = sum((net(item) for item in manual if item.id not in set(remove_line_ids)), Decimal("0"))
             result.draft = self.draft_amount(
-                invoice, result.amount, remove_line_ids, result.expenses_total, result.costs_total
+                invoice, result.amount, by_hand, discount, result.expenses_total, result.costs_total
             )
         return result
 
@@ -637,27 +627,19 @@ class InvoiceStepOneService:
         self,
         invoice: Invoice,
         hours_net: Decimal,
-        remove_line_ids: Iterable[int] = (),
-        expenses_net: Optional[Decimal] = None,
-        costs_net: Optional[Decimal] = None,
+        by_hand: Decimal,
+        discount: Decimal,
+        expenses_net: Decimal,
+        costs_net: Decimal,
     ) -> Dict:
         """The draft's amount before tax after Save, counted as ``Invoice.calculate_totals`` does.
 
         ``hours_net``: the hours lines after Save (as they are, or collected again); ``expenses_net``
-        and ``costs_net``: the expenses and cost lines after Save (None: as on the draft). Lines added
-        by hand marked Remove are left out; goods and the invoice discount count as on the draft.
+        and ``costs_net``: the expenses and cost lines after Save; ``by_hand``: the lines added by hand
+        that stay; ``discount``: the invoice discount as an amount. Goods count as on the draft.
         """
-        remove = set(remove_line_ids or ())
-        by_hand = sum(
-            (Decimal(item.line_net) for item in self.manual_lines(invoice) if item.id not in remove), Decimal("0")
-        )
         goods = sum((Decimal(str(g.total_amount or 0)) for g in invoice.extra_goods), Decimal("0"))
-        if expenses_net is None:
-            expenses_net = sum((Decimal(str(e.total_amount or 0)) for e in invoice.expenses), Decimal("0"))
-        if costs_net is None:
-            costs_net = sum((Decimal(i.line_net) for i in self.costs.cost_lines(invoice)), Decimal("0"))
         combined = Decimal(hours_net) + by_hand + goods + Decimal(expenses_net) + Decimal(costs_net)
-        discount = Decimal(str(invoice.discount_amount or 0))
         if not discount and invoice.discount_percent and combined:
             discount = combined * (Decimal(str(invoice.discount_percent)) / 100)
         return {
@@ -728,9 +710,63 @@ class InvoiceStepOneService:
             )
         return result
 
-    def _fill_expenses_and_costs(self, result: StepOneSummary, selection: StepOneSelection) -> None:
-        extra = self.expenses_and_costs(selection)
+    @staticmethod
+    def _billable(entries: Sequence[TimeEntry], covered: Dict[int, Decimal]) -> Tuple[List[BillableTimeEntry], int]:
+        """The entries with the hours that prepaid hours do not cover, and how many are too short to bill."""
+        billable = []
+        short = 0
+        for entry in entries:
+            hours = _hours(entry.duration_seconds) - covered.get(entry.id, Decimal("0"))
+            if hours > 0:
+                billable.append(BillableTimeEntry(entry=entry, billable_hours=hours))
+            elif not covered.get(entry.id) and entry.duration_seconds:
+                short += 1  # a few seconds: 0.00 h, so no line (as when the draft is made)
+        return billable, short
+
+    def conversion(
+        self, selection: StepOneSelection, entries: Sequence[TimeEntry], extra: ExpensesAndCosts
+    ) -> Tuple[InvoiceFx, Optional[DraftCurrencyChange]]:
+        """The exchange rates for what the selection bills, and what they do to the lines of a draft.
+
+        Raises FxRateMissing or CurrencyMissing.
+        """
+        records = [*entries, *extra.chosen_expenses, *extra.chosen_costs]
+        currency, day, invoice = selection.currency, selection.issue_date, selection.invoice
+        typed = selection.typed_rates
+        if invoice is None:
+            return InvoiceFx.for_new(currency, day, records, typed), None
+        rebuilt = [] if extra.costs_unchanged else [LINE_KIND_COST]
+        if self.hours_changed(self.draft_selection(invoice), selection):
+            rebuilt.append(LINE_KIND_TIME)
+        change = DraftCurrencyChange(invoice, currency, day, records, typed, selection.renew_rates, rebuilt)
+        return change.fx, change
+
+    def find_rates(
+        self, selection: StepOneSelection, extra: ExpensesAndCosts
+    ) -> Tuple[InvoiceFx, Optional[DraftCurrencyChange]]:
+        """``conversion`` of an invoice about to be created or saved, as ``summary`` shows it."""
+        billable: List[BillableTimeEntry] = []
+        if selection.collects_hours:
+            entries = self.collect(selection, invoice=selection.invoice)
+            _plan, covered = self.prepaid_plan(selection.client, selection.period, entries, selection.invoice)
+            billable, _short = self._billable(entries, covered)
+        return self.conversion(selection, [billed.entry for billed in billable], extra)
+
+    def _fill_expenses_and_costs(
+        self,
+        result: StepOneSummary,
+        selection: StepOneSelection,
+        extra: ExpensesAndCosts,
+        fx: InvoiceFx,
+        net: Callable[[InvoiceItem], Decimal],
+    ) -> None:
         currency = selection.currency
+
+        def billed(amount: Decimal, code: str) -> Dict[str, Any]:
+            """The amount on the invoice; in its own currency while there is no rate for it."""
+            known = None if result.problem else amount_if_known(amount, code, currency, fx.rates)
+            return {"amount": amount, "currency": code} if known is None else {"amount": known, "currency": currency}
+
         chosen_expenses = {e.id for e in extra.chosen_expenses}
         chosen_costs = {c.id for c in extra.chosen_costs}
         for expense in extra.expenses:
@@ -744,6 +780,7 @@ class InvoiceStepOneService:
                     "person": person,
                     "project": expense.project.name if expense.project else None,
                     "amount": expense_amount(expense),
+                    "billed": billed(expense_amount(expense), expense.currency_code),
                     "currency": expense.currency_code,
                     "other_currency": bool(currency) and expense.currency_code != currency,
                     "statuses": expense_statuses(expense),
@@ -758,20 +795,25 @@ class InvoiceStepOneService:
                     "description": cost.description,
                     "category": cost.category_name,
                     "amount": cost_amount(cost),
+                    "billed": billed(cost_amount(cost), cost.currency_code),
                     "currency": cost.currency_code,
                     "other_currency": bool(currency) and cost.currency_code != currency,
                     "statuses": cost_statuses(cost),
                     "checked": cost.id in chosen_costs,
                 }
             )
-        result.expenses_total = sum((expense_amount(e) for e in extra.chosen_expenses), Decimal("0"))
+        result.expenses_total = sum(
+            (fx.convert(expense_amount(e), e.currency_code) for e in extra.chosen_expenses), Decimal("0")
+        )
         result.costs_layout = extra.layout
         if extra.costs_unchanged:
             current = self.costs.cost_lines(selection.invoice)
-            result.costs_total = sum((Decimal(item.line_net) for item in current), Decimal("0"))
+            result.costs_total = sum((net(item) for item in current), Decimal("0"))
             result.cost_lines = len(current)
         else:
-            result.costs_total = sum((cost_amount(c) for c in extra.chosen_costs), Decimal("0"))
+            result.costs_total = sum(
+                (fx.convert(cost_amount(c), c.currency_code) for c in extra.chosen_costs), Decimal("0")
+            )
             result.cost_lines = len(self.costs.group_costs(extra.chosen_costs, extra.layout))
 
         pending = [e for e in extra.chosen_expenses if e.status == "pending"]
@@ -779,28 +821,30 @@ class InvoiceStepOneService:
             result.warnings.append(
                 {
                     "kind": "expenses_pending",
-                    "expenses": [{"id": e.id, "title": e.title, "amount": expense_amount(e)} for e in pending],
+                    "expenses": [
+                        {"id": e.id, "title": e.title, **billed(expense_amount(e), e.currency_code)} for e in pending
+                    ],
                 }
             )
         non_billable = [
-            {"kind": "expense", "id": e.id, "title": e.title, "amount": expense_amount(e)}
+            {"kind": "expense", "id": e.id, "title": e.title, **billed(expense_amount(e), e.currency_code)}
             for e in extra.chosen_expenses
             if not e.billable
         ] + [
-            {"kind": "cost", "id": c.id, "title": c.description, "amount": cost_amount(c)}
+            {"kind": "cost", "id": c.id, "title": c.description, **billed(cost_amount(c), c.currency_code)}
             for c in extra.chosen_costs
             if not c.billable
         ]
         if non_billable:
             result.warnings.append({"kind": "was_non_billable", "items": non_billable})
 
-    def add_expenses_and_costs(self, invoice: Invoice, extra: ExpensesAndCosts) -> Dict[str, int]:
-        """Bill the ticked expenses and costs on a new draft. The caller commits."""
-        return self.costs.add_to_draft(invoice, extra.chosen_expenses, extra.chosen_costs, extra.layout)
+    def add_expenses_and_costs(self, invoice: Invoice, extra: ExpensesAndCosts, fx: InvoiceFx) -> Dict[str, int]:
+        """Bill the ticked expenses and costs on a new draft, at the rates in ``fx``. The caller commits."""
+        return self.costs.add_to_draft(invoice, extra.chosen_expenses, extra.chosen_costs, extra.layout, fx)
 
-    def sync_expenses_and_costs(self, invoice: Invoice, extra: ExpensesAndCosts) -> Dict[str, int]:
+    def sync_expenses_and_costs(self, invoice: Invoice, extra: ExpensesAndCosts, fx: InvoiceFx) -> Dict[str, int]:
         """Step 1 of a draft saved: it bills the ticked expenses and costs. The caller commits."""
-        return self.costs.sync_draft(invoice, extra.chosen_expenses, extra.chosen_costs, extra.layout)
+        return self.costs.sync_draft(invoice, extra.chosen_expenses, extra.chosen_costs, extra.layout, fx)
 
     def remove_manual_lines(self, invoice: Invoice, item_ids: Iterable[int]) -> int:
         """Delete the draft's lines added by hand that step 1 marked Remove. The caller commits."""
@@ -975,6 +1019,8 @@ class InvoiceStepOneService:
             currency=invoice.currency_code,
             invoice=invoice,
             primary_project_id=invoice.project_id,
+            issue_date=invoice.issue_date,
+            typed_rates=entered_rates(invoice),
         )
 
     @staticmethod
@@ -996,13 +1042,18 @@ class InvoiceStepOneService:
     # Writers
     # ------------------------------------------------------------------
     def add_hours(
-        self, invoice: Invoice, selection: StepOneSelection, projects: Sequence[Project], created_by: Optional[int]
+        self,
+        invoice: Invoice,
+        selection: StepOneSelection,
+        projects: Sequence[Project],
+        created_by: Optional[int],
+        fx: InvoiceFx,
     ):
         """Collect the selection's hours onto a draft, as Generate from Time does.
 
         Prepaid hours are used first; entries they cover in full get a link without a line. The
-        layout and template become the default of every selected project. Returns the lines (or
-        None with "Don't add any hours"). The caller commits.
+        layout and template become the default of every selected project. ``fx``: the exchange rates
+        (``find_rates``). Returns the lines (or None with "Don't add any hours"). The caller commits.
         """
         layout = normalize_layout(selection.layout)
         template = normalize_template(selection.template)
@@ -1020,7 +1071,7 @@ class InvoiceStepOneService:
         allocator = PrepaidHoursAllocator(client=selection.client, invoice=invoice)
         processed = allocator.process(entries)
         lines = self.time_links.add_entries(
-            invoice, processed, layout, template, created_by=created_by, project=primary
+            invoice, processed, layout, template, created_by=created_by, project=primary, fx=fx
         )
         lines.short_entry_ids.extend(too_short_entry_ids(processed))
         self.time_links.link_entries(
@@ -1053,7 +1104,12 @@ class InvoiceStepOneService:
         return len(entry_ids)
 
     def recollect(
-        self, invoice: Invoice, selection: StepOneSelection, projects: Sequence[Project], created_by: Optional[int]
+        self,
+        invoice: Invoice,
+        selection: StepOneSelection,
+        projects: Sequence[Project],
+        created_by: Optional[int],
+        fx: InvoiceFx,
     ):
         """Step 1 of a draft saved with another period, projects, layout or template: hours again."""
         before = sorted(invoice.items.all(), key=lambda i: (i.position or 0, i.id or 0))
@@ -1061,7 +1117,7 @@ class InvoiceStepOneService:
         self.release_hours(invoice)
         invoice.period_start = selection.period.start
         invoice.period_end = selection.period.end
-        lines = self.add_hours(invoice, selection, projects, created_by)
+        lines = self.add_hours(invoice, selection, projects, created_by, fx)
         # The new hours lines take the place of the first old one; lines added by hand keep their order
         kept = [item for item in before if item.kind != "time"]
         new = list(lines.items) if lines is not None else []

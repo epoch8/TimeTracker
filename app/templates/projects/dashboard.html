@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 
 {% block content %}
+{% set unit = ' ' ~ project.effective_currency if project.effective_currency else '' %}
 <div class="mb-6">
     <div class="flex flex-col md:flex-row justify-between items-start md:items-center mb-4">
         <div>
@@ -74,7 +75,7 @@
         <div class="flex items-center justify-between">
             <div>
                 <p class="text-text-muted-light dark:text-text-muted-dark text-xs sm:text-sm">{{ _('Budget Used') }}</p>
-                <p class="text-xl sm:text-3xl font-bold mt-1 sm:mt-2">{{ "%.0f"|format(budget_data.consumed_amount) }}</p>
+                <p class="text-xl sm:text-3xl font-bold mt-1 sm:mt-2">{{ "%.0f"|format(budget_data.consumed_amount) }}{{ unit }}</p>
                 {% if budget_data.budget_amount > 0 %}
                 <p class="text-xs {% if budget_data.threshold_exceeded %}text-red-500{% else %}text-text-muted-light dark:text-text-muted-dark{% endif %} mt-1">
                     {{ "%.1f"|format(budget_data.percentage) }}% {{ _('of budget') }}
@@ -122,7 +123,7 @@
         <div class="flex items-center justify-between">
             <div>
                 <p class="text-text-muted-light dark:text-text-muted-dark text-xs sm:text-sm">{{ _('Total Costs') }}</p>
-                <p class="text-xl sm:text-3xl font-bold mt-1 sm:mt-2">{{ cost_data.total_costs|format_currency }}</p>
+                <p class="text-xl sm:text-3xl font-bold mt-1 sm:mt-2">{{ cost_data.total_costs|format_currency(project.effective_currency) }}</p>
                 <a href="{{ url_for('projects.list_costs', project_id=project.id) }}"
                    class="text-xs text-primary hover:underline mt-1 inline-block">
                     {{ _('View costs') }}
@@ -134,6 +135,7 @@
         </div>
     </div>
 </div>
+{% with not_counted = cost_data.amounts_not_counted %}{% include 'components/_amounts_not_counted.html' %}{% endwith %}
 
 {% if cost_data.by_category %}
 <div class="bg-card-light dark:bg-card-dark p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm mb-6">
@@ -150,7 +152,7 @@
         {% for item in cost_data.by_category %}
         <div class="p-4 rounded-lg border border-border-light dark:border-border-dark">
             <div class="text-sm text-text-muted-light dark:text-text-muted-dark">{{ item.category or _('Other') }}</div>
-            <div class="text-xl font-bold mt-1">{{ item.total_amount|format_currency }}</div>
+            <div class="text-xl font-bold mt-1">{{ item.total_amount|format_currency(project.effective_currency) }}</div>
             <div class="text-xs text-text-muted-light dark:text-text-muted-dark mt-1">{{ item.count }} {{ _('item(s)') }}</div>
         </div>
         {% endfor %}
@@ -173,12 +175,12 @@
         <div class="mt-4 grid grid-cols-2 gap-4 text-sm">
             <div>
                 <p class="text-text-muted-light dark:text-text-muted-dark">{{ _('Budget') }}</p>
-                <p class="text-lg font-semibold">{{ "%.2f"|format(budget_data.budget_amount) }}</p>
+                <p class="text-lg font-semibold">{{ "%.2f"|format(budget_data.budget_amount) }}{{ unit }}</p>
             </div>
             <div>
                 <p class="text-text-muted-light dark:text-text-muted-dark">{{ _('Remaining') }}</p>
                 <p class="text-lg font-semibold {% if budget_data.remaining_amount < 0 %}text-red-500{% else %}text-green-500{% endif %}">
-                    {{ "%.2f"|format(budget_data.remaining_amount) }}
+                    {{ "%.2f"|format(budget_data.remaining_amount) }}{{ unit }}
                 </p>
             </div>
         </div>

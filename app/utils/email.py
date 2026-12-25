@@ -3,6 +3,7 @@
 import os
 from datetime import datetime, timedelta
 from threading import Thread
+from typing import Any
 
 from flask import current_app, render_template
 from flask_mail import Mail, Message
@@ -304,6 +305,38 @@ TimeTracker - Time Tracking & Project Management
     )
 
     send_email(subject, user.email, text_body, html_body)
+
+
+def send_recurring_invoice_waits_email(recurring_invoice: Any, reason: str) -> None:
+    """Tell the author of a recurring invoice why it was not created on its day, and how to create it.
+
+    Args:
+        recurring_invoice: RecurringInvoice object
+        reason: What is missing, for example the exchange rate of a currency
+    """
+    user = recurring_invoice.creator
+    if not user or not user.email or not user.email_notifications:
+        return
+    recurring_url = safe_external_url_for(
+        "recurring_invoices.view_recurring_invoice", recurring_id=recurring_invoice.id
+    )
+
+    text_body = f"""
+Hello {user.display_name},
+
+The recurring invoice {recurring_invoice.name} for {recurring_invoice.client_name} was not created today.
+
+{reason}.
+
+Fill it in today (exchange rates: Admin, Exchange rates) and press Generate Now on the recurring invoice.
+An invoice created on a later day needs the exchange rate of that day.
+{recurring_url or ''}
+
+---
+TimeTracker - Time Tracking & Project Management
+    """
+
+    send_email(f"Recurring invoice {recurring_invoice.name} was not created", user.email, text_body)
 
 
 def send_task_assigned_notification(task, user, assigned_by):

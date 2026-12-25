@@ -8,6 +8,7 @@ import pytest
 pytestmark = [pytest.mark.api, pytest.mark.integration]
 
 from datetime import date, timedelta
+from decimal import Decimal
 
 from app import create_app, db
 from app.models import ApiToken, Client, Invoice, Project, User
@@ -369,3 +370,26 @@ def test_export_invoice_fatturapa_api(client, api_token, project, client_model):
         r = client.get(f"/api/v1/invoices/{invoice_id}/fatturapa", headers=_auth_header(api_token))
     assert r.status_code == 200
     assert "xml" in (r.content_type or "")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"currency_code": "USD"}, {"issue_date": "2026-01-16"}, {"tax_rate": 18}],
+    ids=lambda change: [*change][0],
+)
+def test_issued_invoice_keeps_currency_date_and_tax(client, api_token, project, client_model, change):
+    """The client has the document. The same values are no change: programs often send the whole invoice back"""
+    invoice = db.session.get(Invoice, _create_draft_invoice(client, api_token, project, client_model))
+    invoice.currency_code, invoice.issue_date, invoice.tax_rate = "EUR", date(2026, 1, 15), Decimal("0")
+    invoice.status = "sent"
+    db.session.commit()
+    url, headers = f"/api/v1/invoices/{invoice.id}", _auth_header(api_token)
+    same = {"currency_code": "eur", "issue_date": "2026-01-15", "tax_rate": 0.0}
+
+    refused = client.patch(url, headers=headers, json={**same, **change, "notes": "Refused"})
+    assert (refused.status_code, refused.get_json()["error_code"]) == (409, "invoice_issued")
+    assert client.patch(url, headers=headers, json=same).status_code == 200
+
+    db.session.refresh(invoice)
+    assert (invoice.currency_code, invoice.issue_date, invoice.tax_rate) == ("EUR", date(2026, 1, 15), 0)
+    assert invoice.notes != "Refused"

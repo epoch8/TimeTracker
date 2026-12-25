@@ -301,7 +301,7 @@
                 </tr>
             </thead>
             <tbody>
-                {% for expense in invoice.expenses %}
+                {% for expense in invoice.billed_expenses() %}
                 <tr class="border-b border-border-light dark:border-border-dark">
                     <td class="p-2">{{ expense.title }}</td>
                     <td class="p-2">{{ expense.description or '-' }}</td>
@@ -360,6 +360,9 @@
                 <span>Total</span>
                 <span>{{ "%.2f"|format(invoice.total_amount) }} {{ invoice.currency_code }}</span>
             </div>
+            {% for line in invoice.rate_lines %}
+            <p class="text-xs text-right text-text-muted-light dark:text-text-muted-dark">{{ _('Exchange rate: %(rate)s', rate=line.text) }}{% if line.day %} ({{ line.day|format_date }}){% endif %}</p>
+            {% endfor %}
             <div class="flex justify-between text-green-600 dark:text-green-400 mt-2">
                 <span>Amount Paid</span>
                 <span>{{ "%.2f"|format(invoice.amount_paid or 0) }} {{ invoice.currency_code }}</span>

@@ -12,6 +12,7 @@ These blueprints protect routes with `@admin_or_permission_required("permission_
 
 - **admin** – `access_admin`, `view_users`, `create_users`, `edit_users`, `delete_users`, `manage_telemetry`, `manage_settings`, `manage_backups`, `view_system_info`, `manage_oidc`, `manage_api_tokens`, `manage_integrations`
 - **audit_logs** – `view_audit_logs`
+- **exchange_rates** – `manage_settings`
 - **per_diem** – `per_diem_rates.view`, `per_diem_rates.create`, `per_diem_rates.edit`, `per_diem_rates.delete`
 - **inventory** – `view_inventory`, `manage_stock_items`, `manage_warehouses`, `view_stock_levels`, `view_stock_history`, `manage_stock_movements`, `transfer_stock`, `manage_stock_reservations`, `manage_suppliers`, `manage_purchase_orders`, `view_inventory_reports`
 - **clients** – permission checks where applicable
@@ -43,6 +44,10 @@ Quotes use permission checks plus scope logic aligned to effective capabilities.
 - admins retain full access.
 
 This behavior is implemented via shared quote access helpers (for list/detail scope parity) and is regression-tested in `tests/test_routes/test_quotes_web.py`.
+
+### Budget access nuance
+
+`budget_alerts` routes have no permission decorator; checking all alerts by hand is for admins. Users who are not admins see the budgets of projects they logged time on. When somebody has a personal rate on the project, they must also be able to open it. See [ADVANCED_PERMISSIONS.md](../ADVANCED_PERMISSIONS.md#budgets-and-amounts-on-projects-with-personal-rates).
 
 ## When to add permission decorators
 

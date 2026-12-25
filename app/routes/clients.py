@@ -381,6 +381,13 @@ def create_client():
                 flash(_("Custom field '%(field)s' is required", field=definition.label), "error")
                 return render_template("clients/create.html", custom_field_definitions=active_definitions)
 
+        currency_error = _client_service.currency_service.code_error(request.form.get("currency_code"))
+        if currency_error:
+            if wants_json:
+                return jsonify({"error": "validation_error", "messages": [currency_error["message"]]}), 400
+            flash(currency_error["message"], "error")
+            return render_template("clients/create.html", custom_field_definitions=active_definitions)
+
         # Create client
         client = Client(
             name=name,
@@ -404,6 +411,7 @@ def create_client():
             prepaid_reset_day=prepaid_reset_day,
             created_by=current_user.id,
             billable=client_billable,
+            currency_code=request.form.get("currency_code"),
         )
         if custom_fields:
             client.custom_fields = custom_fields
@@ -746,7 +754,15 @@ def edit_client(client_id):
                     "clients/edit.html", client=client, custom_field_definitions=custom_field_definitions
                 )
 
+        currency_code = request.form.get("currency_code", client.currency_code)
+        currency_error = _client_service.currency_service.client_change_error(client, currency_code)
+        if currency_error:
+            flash(currency_error["message"], "error")
+            return render_template("clients/edit.html", client=client, custom_field_definitions=active_definitions)
+        had_currency = bool(client.currency_code)
+
         # Update client
+        client.currency_code = currency_code
         client.name = name
         client.description = description
         client.contact_person = contact_person
@@ -833,6 +849,9 @@ def edit_client(client_id):
             )
         else:
             flash(_('Client "%(name)s" updated successfully', name=name), "success")
+        if client.currency_code and not had_currency:
+            for warning in _client_service.currency_service.first_fill_warnings(client.currency_code, client):
+                flash(warning, "warning")
         return redirect(url_for("clients.view_client", client_id=client.id))
 
     # Load active custom field definitions for the form

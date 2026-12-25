@@ -204,6 +204,17 @@ Example: `2024-01-15T14:30:00Z`
                         "description": {"type": "string"},
                         "client_id": {"type": "integer", "nullable": True},
                         "hourly_rate": {"type": "number"},
+                        "currency_code": {"type": "string", "nullable": True, "description": "Three letters, e.g. USD"},
+                        "effective_currency": {
+                            "type": "string",
+                            "nullable": True,
+                            "description": "The project's currency, else its client's; null: the default from Settings",
+                        },
+                        "amounts_not_counted": {
+                            "type": "object",
+                            "additionalProperties": {"type": "number"},
+                            "description": "Amounts in other currencies that the totals leave out, by currency code",
+                        },
                         "estimated_hours": {"type": "number", "nullable": True},
                         "status": {"type": "string", "enum": ["active", "archived", "on_hold"]},
                         "created_at": {"type": "string", "format": "date-time"},
@@ -296,6 +307,7 @@ Example: `2024-01-15T14:30:00Z`
                         "email": {"type": "string", "nullable": True},
                         "company": {"type": "string", "nullable": True},
                         "phone": {"type": "string", "nullable": True},
+                        "currency_code": {"type": "string", "nullable": True, "description": "Three letters, e.g. USD"},
                     },
                 },
                 "Error": {
@@ -482,6 +494,11 @@ Example: `2024-01-15T14:30:00Z`
                                         "description": {"type": "string"},
                                         "client_id": {"type": "integer"},
                                         "hourly_rate": {"type": "number"},
+                                        "currency_code": {
+                                            "type": "string",
+                                            "nullable": True,
+                                            "description": "Three letters, e.g. USD",
+                                        },
                                         "estimated_hours": {"type": "number"},
                                         "status": {
                                             "type": "string",
@@ -522,7 +539,9 @@ Example: `2024-01-15T14:30:00Z`
                     },
                     "responses": {
                         "200": {"description": "Project updated"},
+                        "400": {"description": "Invalid currency"},
                         "404": {"description": "Project not found"},
+                        "409": {"description": "The currency cannot be changed: the project has hours or documents"},
                     },
                 },
                 "delete": {
@@ -807,7 +826,11 @@ Example: `2024-01-15T14:30:00Z`
                 "get": {
                     "tags": ["Reports"],
                     "summary": "Summary with comparison",
-                    "description": "Get summary metrics with comparison to previous period",
+                    "description": (
+                        "Get summary metrics with comparison to previous period. "
+                        "by_currency maps a currency code to its total_payments; with payments in several "
+                        "currencies, total_payments itself is null."
+                    ),
                     "parameters": [{"name": "days", "in": "query", "schema": {"type": "integer", "default": 30}}],
                     "responses": {"200": {"description": "Summary with total hours, billable, entries, changes"}},
                 }
@@ -820,6 +843,75 @@ Example: `2024-01-15T14:30:00Z`
                         {"name": "invoice_id", "in": "path", "required": True, "schema": {"type": "integer"}}
                     ],
                     "responses": {"200": {"description": "Invoice details"}, "404": {"description": "Not found"}},
+                }
+            },
+            "/exchange-rates": {
+                "get": {
+                    "tags": ["Invoices"],
+                    "summary": "List exchange rates",
+                    "description": "The latest 200 rates. Scope: read:invoices. published_on is empty for entered rates",
+                    "parameters": [
+                        {"name": "base_code", "in": "query", "schema": {"type": "string"}},
+                        {"name": "quote_code", "in": "query", "schema": {"type": "string"}},
+                        {"name": "date", "in": "query", "schema": {"type": "string", "format": "date"}},
+                    ],
+                    "responses": {"200": {"description": "List of exchange rates"}},
+                },
+                "post": {
+                    "tags": ["Invoices"],
+                    "summary": "Create exchange rate",
+                    "description": "Scope: admin:all. How much of quote_code one unit of base_code costs on a day",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["base_code", "quote_code", "rate", "date"],
+                                    "properties": {
+                                        "base_code": {"type": "string", "example": "USD"},
+                                        "quote_code": {"type": "string", "example": "EUR"},
+                                        "rate": {"type": "number", "exclusiveMinimum": True, "minimum": 0},
+                                        "date": {"type": "string", "format": "date"},
+                                        "source": {"type": "string", "maxLength": 50, "default": "manual"},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {
+                        "201": {"description": "Exchange rate created"},
+                        "400": {"description": "The rate, the date or a currency code is not valid"},
+                        "409": {"description": "The pair already has a rate for this day, in either direction"},
+                    },
+                },
+            },
+            "/exchange-rates/{rate_id}": {
+                "patch": {
+                    "tags": ["Invoices"],
+                    "summary": "Correct exchange rate",
+                    "description": "Scope: admin:all. A corrected rate counts as entered: it wins over the rate of a bank",
+                    "parameters": [{"name": "rate_id", "in": "path", "required": True, "schema": {"type": "integer"}}],
+                    "requestBody": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "rate": {"type": "number", "exclusiveMinimum": True, "minimum": 0},
+                                        "date": {"type": "string", "format": "date"},
+                                        "source": {"type": "string", "maxLength": 50, "default": "manual"},
+                                    },
+                                }
+                            }
+                        }
+                    },
+                    "responses": {
+                        "200": {"description": "Exchange rate updated"},
+                        "400": {"description": "The rate or the date is not valid"},
+                        "404": {"description": "Not found"},
+                        "409": {"description": "The pair already has another rate for this day"},
+                    },
                 }
             },
             "/expenses": {
@@ -1008,6 +1100,11 @@ Example: `2024-01-15T14:30:00Z`
                                         "phone": {"type": "string"},
                                         "address": {"type": "string"},
                                         "default_hourly_rate": {"type": "number"},
+                                        "currency_code": {
+                                            "type": "string",
+                                            "nullable": True,
+                                            "description": "Three letters, e.g. USD",
+                                        },
                                         "custom_fields": {"type": "object"},
                                     },
                                 }
@@ -1032,6 +1129,23 @@ Example: `2024-01-15T14:30:00Z`
                         "200": {"description": "Client details"},
                         "403": {"description": "Forbidden"},
                         "404": {"description": "Client not found"},
+                    },
+                },
+                "patch": {
+                    "tags": ["Clients"],
+                    "summary": "Update client",
+                    "description": "Update the given fields of a client",
+                    "parameters": [
+                        {"name": "client_id", "in": "path", "required": True, "schema": {"type": "integer"}}
+                    ],
+                    "requestBody": {
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Client"}}},
+                    },
+                    "responses": {
+                        "200": {"description": "Client updated"},
+                        "400": {"description": "Validation error"},
+                        "404": {"description": "Client not found"},
+                        "409": {"description": "The currency cannot be changed: the client has hours or documents"},
                     },
                 },
             },
@@ -1231,6 +1345,10 @@ Example: `2024-01-15T14:30:00Z`
                         },
                         "400": {"description": "Cannot create invoice"},
                         "404": {"description": "Client not found"},
+                        "409": {
+                            "description": "Hours cannot be converted: no exchange rate (fx_rate_missing), "
+                            "no currency (currency_missing) or an amount that does not fit (amount_too_large)"
+                        },
                     },
                 },
             },

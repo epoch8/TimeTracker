@@ -2,7 +2,7 @@
 Service for analytics and insights business logic.
 """
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
@@ -10,9 +10,11 @@ from sqlalchemy import and_, case, func
 from sqlalchemy.orm import joinedload
 
 from app import db
-from app.models import Project, TimeEntry, WorkdaySession
+from app.models import Project, Settings, TimeEntry, User, WorkdaySession
 from app.repositories import ExpenseRepository, InvoiceRepository, ProjectRepository, TimeEntryRepository
-from app.utils.invoice_currency import single_currency_totals, sum_by_currency
+from app.utils.hour_rates import amounts_json, hours_by_currency
+from app.utils.invoice_currency import round_money, settings_currency, single_currency_totals, sum_by_currency
+from app.utils.scope_filter import projects_with_hidden_rates
 
 
 class AnalyticsService:
@@ -192,6 +194,42 @@ class AnalyticsService:
             "series": series,
             "chart_labels": [x["label"] for x in series],
             "chart_hours": [x["hours"] for x in series],
+        }
+
+    def get_potential_revenue(self, user: User, start_date: date, end_date: date, name: str) -> Dict[str, Any]:
+        """
+        Get what billable hours are worth at the rates of an invoice, on projects that have an hourly rate.
+
+        An administrator gets everybody's hours, others their own, without projects with hidden rates.
+        The hours are those before ``end_date``, like all hours in analytics.
+
+        Returns:
+            The amount under ``name``, None with several currencies, next to ``by_currency``; the ``currency`` that a
+            chart draws: the default one, or the first when no amount is in it; and the largest ``projects`` in it
+        """
+        default = settings_currency(Settings.get_settings())
+        rated = db.session.query(Project.id).filter(Project.billable.is_(True), Project.hourly_rate.isnot(None))
+        rows = hours_by_currency(
+            (row.id for row in rated),
+            default,
+            start_date,
+            end_date - timedelta(days=1),
+            user_id=None if user.is_admin else user.id,
+        )
+        hidden = projects_with_hidden_rates(user, {row.project_id for row in rows})
+        amounts = amounts_json(rows, name, hidden)
+        codes = list(amounts["by_currency"])
+        currency = default if default in codes or not codes else codes[0]
+
+        drawn = [row for row in rows if row.project_id not in hidden and row.currency_code == currency]
+        drawn = sorted(drawn, key=lambda row: row.hours, reverse=True)[:8]
+        ids = [row.project_id for row in drawn]
+        names = dict(db.session.query(Project.id, Project.name).filter(Project.id.in_(ids)).tuples())
+        return {
+            **amounts,
+            "currency": currency,
+            "amounts_hidden": bool(hidden),
+            "projects": [(names[row.project_id], float(round_money(row.amount))) for row in drawn],
         }
 
     def get_trends(self, user_id: Optional[int] = None, days: int = 30) -> Dict[str, Any]:

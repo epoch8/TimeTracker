@@ -93,17 +93,17 @@ class StripeIntegration:
             logger.error(f"Error creating payment intent: {e}")
             return {"success": False, "message": f"Error creating payment intent: {str(e)}"}
 
-    def verify_webhook(self, payload: bytes, signature: str, webhook_secret: str) -> Optional[stripe.Event]:
+    def verify_webhook(self, payload: bytes, signature: str, webhook_secret: str) -> Optional[Dict[str, Any]]:
         """
         Verify and parse a Stripe webhook.
 
         Returns:
-            Stripe Event object if valid, None otherwise
+            The Stripe event as a dict if valid, None otherwise
         """
         try:
             event = stripe.Webhook.construct_event(payload, signature, webhook_secret)
-            return event
-        except ValueError as e:
+            return event.to_dict()
+        except (TypeError, ValueError) as e:  # TypeError: a signature that is not ASCII
             logger.error(f"Invalid payload: {e}")
             return None
         except stripe.error.SignatureVerificationError as e:

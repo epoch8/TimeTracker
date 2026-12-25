@@ -16,16 +16,47 @@ Example:
     summary = service.get_reports_summary(user_id=1, is_admin=False)
 """
 
+from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from sqlalchemy import func
 from sqlalchemy.orm import joinedload
 
 from app import db
-from app.models import Expense, Invoice, Payment, Project, ProjectCost, TimeEntry, User
-from app.repositories import ExpenseRepository, InvoiceRepository, ProjectRepository, TimeEntryRepository
+from app.constants import SETTLED_PAYMENT_STATUSES
+from app.models import Expense, Invoice, Payment, Project, ProjectCost, Settings, TimeEntry, User
+from app.repositories import (
+    ExpenseRepository,
+    InvoiceRepository,
+    PaymentRepository,
+    ProjectRepository,
+    TimeEntryRepository,
+)
+from app.utils.hour_rates import (
+    HoursOfDay,
+    HoursValue,
+    RateTable,
+    amounts_json,
+    average_rates,
+    hours_by_day,
+    round_money,
+    total_shown,
+    value_by_day,
+)
+from app.utils.invoice_currency import settings_currency, sum_by_currency, sum_in_currency
+from app.utils.scope_filter import projects_with_hidden_rates
+from app.utils.timezone import now_in_app_timezone
+
+# What ``sum_by_currency`` adds up in the project report, from its ``HoursOfDay``
+BILLABLE_AMOUNT = {"billable_amount": lambda hours: hours.amount}
+
+
+def _billable_by_currency(days: Iterable[HoursOfDay]) -> Dict[str, Dict[str, Decimal]]:
+    """Add up by currency what hours are worth, rounded once like the amount of a project in one currency."""
+    sums = sum_by_currency(days, BILLABLE_AMOUNT)
+    return {code: {name: round_money(amount) for name, amount in row.items()} for code, row in sums.items()}
 
 
 class ReportingService:
@@ -42,6 +73,12 @@ class ReportingService:
         self.project_repo = ProjectRepository()
         self.invoice_repo = InvoiceRepository()
         self.expense_repo = ExpenseRepository()
+
+    @staticmethod
+    def _projects_with_hidden_rates(viewer_id: Optional[int], project_ids: Iterable[Optional[int]]) -> Set[int]:
+        """Projects whose rates and amounts the viewer of a report must not see; without a viewer, as for a stranger."""
+        viewer = db.session.get(User, viewer_id) if viewer_id is not None else None
+        return projects_with_hidden_rates(viewer, project_ids)
 
     def get_time_summary(
         self,
@@ -93,7 +130,9 @@ class ReportingService:
             "end_date": end_date.isoformat(),
         }
 
-    def get_reports_summary(self, user_id: Optional[int] = None, is_admin: bool = False) -> Dict[str, Any]:
+    def get_reports_summary(
+        self, user_id: Optional[int] = None, is_admin: bool = False, currency: Optional[str] = None
+    ) -> Dict[str, Any]:
         """
         Get comprehensive reports summary for dashboard.
         Uses optimized queries to prevent N+1 problems.
@@ -101,6 +140,7 @@ class ReportingService:
         Args:
             user_id: User ID for filtering (non-admin users)
             is_admin: Whether user is admin
+            currency: The currency chosen for the total of the payments
 
         Returns:
             dict with summary statistics including:
@@ -126,19 +166,19 @@ class ReportingService:
         total_seconds = totals_query.scalar() or 0
         billable_seconds = billable_query.scalar() or 0
 
-        # Get payment statistics (last 30 days)
-        payment_query = db.session.query(
-            func.sum(Payment.amount).label("total_payments"),
-            func.count(Payment.id).label("payment_count"),
-            func.sum(Payment.gateway_fee).label("total_fees"),
-        ).filter(Payment.payment_date >= datetime.utcnow() - timedelta(days=30), Payment.status == "completed")
-
-        if not is_admin and user_id:
-            payment_query = (
-                payment_query.join(Invoice).join(Project).join(TimeEntry).filter(TimeEntry.user_id == user_id)
-            )
-
-        payment_result = payment_query.first()
+        # Get payment statistics (last 30 days), payment by payment: each is converted at the rate of its own day
+        since = now_in_app_timezone().date() - timedelta(days=30)
+        payment_rows = PaymentRepository().get_totals_by_currency(
+            since,
+            group_by=[Payment.id, Payment.payment_date],
+            status="completed",
+            user_id=None if is_admin else user_id,
+        )
+        payment_amounts = {
+            "total_payments": lambda row: row.amount,
+            "payment_fees": lambda row: row.gateway_fee,
+            "net_payments": lambda row: row.amount - (row.gateway_fee or 0),
+        }
 
         # Get project and user counts
         active_projects = Project.query.filter_by(status="active").count()
@@ -149,9 +189,9 @@ class ReportingService:
             "billable_hours": round(billable_seconds / 3600, 2),
             "active_projects": active_projects,
             "total_users": total_users,
-            "total_payments": float(payment_result.total_payments or 0) if payment_result else 0,
-            "payment_count": payment_result.payment_count or 0 if payment_result else 0,
-            "payment_fees": float(payment_result.total_fees or 0) if payment_result else 0,
+            "payment_count": sum(row.payment_count for row in payment_rows),
+            "by_currency": sum_by_currency(payment_rows, payment_amounts),
+            "total": sum_in_currency(payment_rows, payment_amounts, lambda row: row.payment_date, currency),
         }
 
         # Get recent entries with eager loading
@@ -403,6 +443,23 @@ class ReportingService:
             "change": round(change, 1),
         }
 
+    @staticmethod
+    def get_billable_days(
+        entries: Iterable[TimeEntry], rates: RateTable, hidden: Set[int]
+    ) -> Tuple[List[HoursOfDay], Dict[int, Dict[str, Dict[str, Decimal]]]]:
+        """
+        Get what the billable hours of a project report are worth, without the projects with hidden rates.
+
+        Returns:
+            The amounts by project, currency and day, and ``{project id: {currency: {"billable_amount": amount}}}``
+        """
+        shown = [entry for entry in entries if entry.project_id not in hidden]
+        days = hours_by_day(shown, rates, settings_currency(Settings.get_settings()))
+        by_project: Dict[int, List[HoursOfDay]] = defaultdict(list)
+        for day in days:
+            by_project[day.project_id].append(day)
+        return days, {project_id: _billable_by_currency(rows) for project_id, rows in by_project.items()}
+
     def get_project_report_data(
         self,
         start_dt: datetime,
@@ -411,11 +468,15 @@ class ReportingService:
         user_id_filter: Optional[int] = None,
         current_user_id: int = None,
         can_view_all: bool = False,
+        currency: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Get aggregated project report data (entries, projects_data, summary).
 
         Caller must enforce permission: if not can_view_all and user_id_filter != current_user_id, do not call.
+        Billable amounts in different currencies are not added up: such an amount is None, next to it is
+        ``by_currency``, and the summary has their ``total`` in the chosen ``currency``. Project costs are still added
+        up as they are, whatever their currency.
         """
         query = TimeEntry.query.filter(
             TimeEntry.end_time.isnot(None),
@@ -438,12 +499,18 @@ class ReportingService:
             .all()
         )
 
+        project_ids = {entry.project_id for entry in entries}
+        rates = RateTable(project_ids)
+        hidden = self._projects_with_hidden_rates(current_user_id, project_ids)
+        values: Dict[int, HoursValue] = {}
         projects_map = {}
         for entry in entries:
             project = entry.project
             if not project:
                 continue
             if project.id not in projects_map:
+                if project.id not in hidden:
+                    values[project.id] = HoursValue()
                 projects_map[project.id] = {
                     "id": project.id,
                     "name": project.name,
@@ -454,6 +521,7 @@ class ReportingService:
                     "total_hours": 0.0,
                     "billable_hours": 0.0,
                     "billable_amount": 0.0,
+                    "currency": project.effective_currency,
                     "total_costs": 0.0,
                     "billable_costs": 0.0,
                     "total_value": 0.0,
@@ -464,12 +532,20 @@ class ReportingService:
             agg["total_hours"] += hours
             if entry.billable and project.billable:
                 agg["billable_hours"] += hours
-                if project.hourly_rate:
-                    agg["billable_amount"] += hours * float(project.hourly_rate)
+                if project.id in values:
+                    values[project.id].add(entry, rates)
             username = entry.user.display_name if entry.user else "Unknown"
             agg["user_totals"][username] = agg["user_totals"].get(username, 0.0) + hours
 
+        days, by_project = self.get_billable_days(entries, rates, hidden)
         for pid, agg in projects_map.items():
+            agg["by_currency"] = by_project.get(pid, {})
+            if pid in hidden:
+                agg["hourly_rate"] = agg["billable_amount"] = None
+            elif len(agg["by_currency"]) > 1:
+                agg["billable_amount"] = None
+            else:
+                agg["billable_amount"] = float(round_money(values[pid].amount))
             costs_query = ProjectCost.query.filter(
                 ProjectCost.project_id == pid,
                 ProjectCost.cost_date >= start_dt.date(),
@@ -481,39 +557,43 @@ class ReportingService:
                 agg["total_costs"] += float(cost.amount)
                 if cost.billable:
                     agg["billable_costs"] += float(cost.amount)
-            agg["total_value"] = agg["billable_amount"] + agg["billable_costs"]
+            hours_amount = agg["billable_amount"]
+            agg["total_value"] = None if hours_amount is None else hours_amount + agg["billable_costs"]
 
         projects_data = []
         total_hours = 0.0
         billable_hours = 0.0
-        total_billable_amount = 0.0
+        by_currency = _billable_by_currency(days)
+        total_billable_amount = total_shown(values, hidden) if len(by_currency) < 2 else None
         total_costs = 0.0
         total_billable_costs = 0.0
-        total_project_value = 0.0
+        total_project_value = total_billable_amount or 0.0
         for agg in projects_map.values():
             total_hours += agg["total_hours"]
             billable_hours += agg["billable_hours"]
-            total_billable_amount += agg["billable_amount"]
             total_costs += agg["total_costs"]
             total_billable_costs += agg["billable_costs"]
-            total_project_value += agg["total_value"]
+            if agg["total_value"] is not None:
+                total_project_value += agg["billable_costs"]
+                agg["total_value"] = round(agg["total_value"], 2)
             agg["total_hours"] = round(agg["total_hours"], 1)
             agg["billable_hours"] = round(agg["billable_hours"], 1)
-            agg["billable_amount"] = round(agg["billable_amount"], 2)
             agg["total_costs"] = round(agg["total_costs"], 2)
             agg["billable_costs"] = round(agg["billable_costs"], 2)
-            agg["total_value"] = round(agg["total_value"], 2)
             agg["user_totals"] = [{"username": u, "hours": round(h, 1)} for u, h in agg["user_totals"].items()]
             projects_data.append(agg)
 
         summary = {
             "total_hours": round(total_hours, 1),
             "billable_hours": round(billable_hours, 1),
-            "total_billable_amount": round(total_billable_amount, 2),
+            "total_billable_amount": total_billable_amount,
             "total_costs": round(total_costs, 2),
             "total_billable_costs": round(total_billable_costs, 2),
-            "total_project_value": round(total_project_value, 2),
+            "total_project_value": None if total_billable_amount is None else round(total_project_value, 2),
             "projects_count": len(projects_data),
+            "amounts_hidden": bool(hidden),
+            "by_currency": by_currency,
+            "total": sum_in_currency(days, BILLABLE_AMOUNT, lambda hours: hours.day, currency),
         }
         return {"entries": entries, "projects_data": projects_data, "summary": summary}
 
@@ -529,7 +609,8 @@ class ReportingService:
         Get unpaid hours report data: billable entries not in fully-paid invoices, grouped by client.
 
         Returns:
-            dict with client_data (list of client aggregates) and summary.
+            dict with client_data (list of client aggregates) and summary. Amounts in different currencies are not
+            added up: such an amount is None, next to it is ``by_currency``.
         """
         from sqlalchemy.orm import joinedload
 
@@ -551,10 +632,14 @@ class ReportingService:
 
         from app.services.invoice_time_service import InvoiceTimeService
 
-        # Leave out entries billed by fully paid invoices
-        on_fully_paid = InvoiceTimeService.active_entry_ids_query(Invoice.payment_status == "fully_paid")
-        unpaid_entries = query.filter(~TimeEntry.id.in_(on_fully_paid)).all()
+        # Leave out entries billed by invoices with nothing left to pay
+        on_settled = InvoiceTimeService.active_entry_ids_query(Invoice.payment_status.in_(SETTLED_PAYMENT_STATUSES))
+        unpaid_entries = query.filter(~TimeEntry.id.in_(on_settled)).all()
 
+        project_ids = {entry.project_id for entry in unpaid_entries}
+        rates = RateTable(project_ids)
+        hidden = self._projects_with_hidden_rates(current_user_id, project_ids)
+        currency = settings_currency(Settings.get_settings())
         client_totals = {}
         for entry in unpaid_entries:
             client = None
@@ -570,7 +655,6 @@ class ReportingService:
                     "client": client,
                     "total_hours": 0.0,
                     "billable_hours": 0.0,
-                    "estimated_amount": 0.0,
                     "entries": [],
                     "projects": {},
                 }
@@ -581,36 +665,30 @@ class ReportingService:
             if entry.project:
                 pid = entry.project.id
                 if pid not in client_totals[cid]["projects"]:
-                    client_totals[cid]["projects"][pid] = {
-                        "project": entry.project,
-                        "hours": 0.0,
-                        "rate": float(entry.project.hourly_rate) if entry.project.hourly_rate else 0.0,
-                    }
+                    client_totals[cid]["projects"][pid] = {"project": entry.project, "hours": 0.0}
                 client_totals[cid]["projects"][pid]["hours"] += hours
-            rate = 0.0
-            if entry.project and entry.project.hourly_rate:
-                rate = float(entry.project.hourly_rate)
-            elif client and getattr(client, "default_hourly_rate", None):
-                rate = float(client.default_hourly_rate)
-            client_totals[cid]["estimated_amount"] += hours * rate
 
         client_data = []
         total_unpaid_hours = 0.0
-        total_estimated_amount = 0.0
+        all_days: List[HoursOfDay] = []
         for cid, data in client_totals.items():
             data["total_hours"] = round(data["total_hours"], 2)
             data["billable_hours"] = round(data["billable_hours"], 2)
-            data["estimated_amount"] = round(data["estimated_amount"], 2)
+            days = value_by_day(data["entries"], rates, currency)
+            data.update(amounts_json(days, "estimated_amount", hidden))
+            all_days += days
+            rates_of = average_rates(day for day in days if day.project_id not in hidden)
             data["projects"] = list(data["projects"].values())
             for proj in data["projects"]:
                 proj["hours"] = round(proj["hours"], 2)
+                proj["rate"], proj["currency"] = rates_of.get(proj["project"].id, (None, None))
             client_data.append(data)
             total_unpaid_hours += data["total_hours"]
-            total_estimated_amount += data["estimated_amount"]
         client_data.sort(key=lambda x: x["total_hours"], reverse=True)
         summary = {
             "total_unpaid_hours": round(total_unpaid_hours, 2),
-            "total_estimated_amount": round(total_estimated_amount, 2),
+            **amounts_json(all_days, "total_estimated_amount", hidden),
             "clients_count": len(client_data),
+            "amounts_hidden": bool(hidden),
         }
         return {"client_data": client_data, "summary": summary}

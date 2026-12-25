@@ -192,6 +192,8 @@ def _filename_stem(filename: str) -> str:
 def _snippet(code: str) -> str:
     if code == "rows":
         return "{% for row in rows %}\n  {{ row.description }} {{ money(row.total) }}\n{% endfor %}"
+    if code == "rate_lines":
+        return "{% for rate in rate_lines %}{{ rate.text }}{% endfor %}"
     return "{{ " + code + " }}"
 
 

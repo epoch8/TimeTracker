@@ -37,6 +37,7 @@ from app.models import (
     WeeklyTimeGoal,
 )
 from app.repositories import TimeEntryRepository
+from app.utils.scope_filter import projects_with_hidden_rates
 
 
 def export_user_data_gdpr(user_id, export_format="json"):
@@ -295,11 +296,15 @@ def _export_time_entries(user):
 
 
 def _export_user_projects(user):
-    """Export projects user has worked on"""
+    """Export projects user has worked on; rate and budget are None where they are hidden from the user"""
     time_entry_repo = TimeEntryRepository()
     project_ids = time_entry_repo.get_distinct_project_ids_for_user(user.id)
     projects = Project.query.filter(Project.id.in_(project_ids)).all()
-    return [_project_to_dict(p) for p in projects]
+    hidden = projects_with_hidden_rates(user, project_ids)
+    return [
+        {**_project_to_dict(p), "hourly_rate": None, "budget_amount": None} if p.id in hidden else _project_to_dict(p)
+        for p in projects
+    ]
 
 
 def _export_user_tasks(user):

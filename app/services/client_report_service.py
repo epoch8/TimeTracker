@@ -68,8 +68,8 @@ def build_report_data(
             break
     amounts = {
         "total": lambda inv: inv.total_amount,
-        "paid": lambda inv: inv.total_amount if inv.payment_status == "fully_paid" else 0,
-        "unpaid": lambda inv: inv.outstanding_amount if inv.payment_status != "fully_paid" else 0,
+        "paid": lambda inv: inv.amount_paid,
+        "unpaid": lambda inv: 0 if inv.is_settled else inv.outstanding_amount,
         "overdue": lambda inv: inv.outstanding_amount if getattr(inv, "is_overdue", False) else 0,
     }
     by_currency = sum_by_currency(invoices, amounts)

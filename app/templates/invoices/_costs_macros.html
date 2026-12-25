@@ -1,4 +1,4 @@
-{# Statuses of an expense or a project cost on an invoice, and the warning for another currency #}
+{# Statuses of an expense or a project cost on an invoice, and what an amount in another currency is billed as #}
 {% macro status_badges(statuses) -%}
 {% for status in statuses %}
 {% if status == 'pending' %}<span class="px-1.5 py-0.5 rounded text-xs bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200" data-status="pending">{{ _('waiting for approval') }}</span>
@@ -9,6 +9,9 @@
 {% endfor %}
 {%- endmacro %}
 
-{% macro other_currency(code, invoice_currency) -%}
+{% macro other_currency(code, invoice_currency, billed=none) -%}
+{% if billed is not none %}<span class="block text-xs text-text-muted-light dark:text-text-muted-dark" data-billed-as>{{ _('billed as %(amount)s', amount="%.2f %s"|format(billed, invoice_currency)) }}</span>
+{% else %}
 <span class="block text-xs text-amber-700 dark:text-amber-300" data-warning="other-currency">{{ _('in %(code)s, the invoice is in %(invoice)s: the amount is billed as it is', code=code, invoice=invoice_currency) }}</span>
+{% endif %}
 {%- endmacro %}

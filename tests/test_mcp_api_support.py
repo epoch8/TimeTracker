@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
+from factories import ExpenseFactory
 
 from app import db
 from app.constants import TimeEntrySource
@@ -263,6 +264,33 @@ def test_expense_categories_and_reports_api(app, admin_token_client, admin_user,
     mdata = missing.get_json()
     assert "users" in mdata
     assert mdata["weekdays"] >= 0
+
+
+def test_expenses_report_keeps_each_currency_separate(admin_token_client, user, project):
+    of_project = {"user_id": user.id, "project_id": project.id, "client_id": project.client_id}
+    for category, amount, currency in (
+        ("travel", "100.00", "USD"),
+        ("travel", "33.33", "EUR"),
+        ("meals", "7.00", "EUR"),
+    ):
+        values = {"category": category, "amount": Decimal(amount), "tax_amount": 0, "currency_code": currency}
+        ExpenseFactory(expense_date=date(2026, 3, 2), **values, **of_project)
+    db.session.commit()
+
+    report = admin_token_client.get("/api/v1/reports/expenses?start_date=2026-03-01&end_date=2026-03-31").get_json()
+
+    totals = {
+        "total_amount": None,
+        "by_currency": {"EUR": {"total_amount": 40.33}, "USD": {"total_amount": 100}},
+        "count": 3,
+    }
+    assert {name: report[name] for name in totals} == totals
+    assert report["by_project"] == [{"project_id": project.id, **totals}]
+    assert report["by_user"] == [{"user_id": user.id, **totals}]
+    assert {row["category"]: (row["total_amount"], row["count"]) for row in report["by_category"]} == {
+        "travel": (None, 2),
+        "meals": (7, 1),
+    }
 
 
 def test_admin_can_update_other_users_time_entry(app, admin_token_client, user, project):

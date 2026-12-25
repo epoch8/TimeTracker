@@ -42,7 +42,7 @@ docker-compose restart
    - **Category**: Select from dropdown (the active categories from **Admin → Expense Categories**)
    - **Amount**: Cost amount
    - **Date**: When the cost occurred
-   - **Currency**: Select currency (default: EUR)
+   - **Currency**: Select currency (default: the currency of the project or its client, else EUR)
    - **Billable**: Check if this should be billed to client
    - **Notes**: Optional additional details
 5. Click "Add Cost"
@@ -88,7 +88,7 @@ Project page shows:
 ## 🎨 Features
 
 - **Shared Categories**: Costs use the same Expense Categories as expenses
-- **Multi-currency**: EUR, USD, GBP, CHF
+- **Multi-currency**: The common currencies and any other already in use
 - **Billable Tracking**: Mark costs as billable or internal
 - **Invoice Integration**: Seamless inclusion in invoices
 - **Permission Control**: Users can only edit their own costs (admins can edit all)

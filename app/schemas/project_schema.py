@@ -8,6 +8,7 @@ from typing import Any, Dict
 from marshmallow import Schema, fields, pre_load, validate
 
 from app.constants import ProjectStatus
+from app.schemas.client_schema import validate_currency_code
 
 
 class ProjectSchema(Schema):
@@ -20,6 +21,7 @@ class ProjectSchema(Schema):
     description = fields.Str(allow_none=True)
     billable = fields.Bool(load_default=True)
     hourly_rate = fields.Decimal(allow_none=True, places=2)
+    currency_code = fields.Str(allow_none=True, validate=validate_currency_code)
     billing_ref = fields.Str(allow_none=True, validate=validate.Length(max=100))
     code = fields.Str(allow_none=True, validate=validate.Length(max=20))
     status = fields.Str(validate=validate.OneOf([s.value for s in ProjectStatus]))
@@ -45,6 +47,7 @@ class ProjectCreateSchema(Schema):
     description = fields.Str(allow_none=True)
     billable = fields.Bool(load_default=True)
     hourly_rate = fields.Decimal(allow_none=True, places=2)
+    currency_code = fields.Str(allow_none=True, validate=validate_currency_code)
     billing_ref = fields.Str(allow_none=True, validate=validate.Length(max=100))
     code = fields.Str(allow_none=True, validate=validate.Length(max=20))
     status = fields.Str(allow_none=True, validate=validate.OneOf([s.value for s in ProjectStatus]))
@@ -61,6 +64,7 @@ class ProjectUpdateSchema(Schema):
     description = fields.Str(allow_none=True)
     billable = fields.Bool(allow_none=True)
     hourly_rate = fields.Decimal(allow_none=True, places=2)
+    currency_code = fields.Str(allow_none=True, validate=validate_currency_code)
     billing_ref = fields.Str(allow_none=True, validate=validate.Length(max=100))
     code = fields.Str(allow_none=True, validate=validate.Length(max=20))
     status = fields.Str(allow_none=True, validate=validate.OneOf([s.value for s in ProjectStatus]))

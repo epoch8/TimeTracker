@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% from "components/ui.html" import empty_state_compact, form_group, page_header, pagination_nav %}
+
+{% block title %}{{ _('Exchange rates') }} - {{ app_name }}{% endblock %}
+
+{% set th = 'px-6 py-3 text-left text-xs font-medium text-text-muted-light dark:text-text-muted-dark uppercase tracking-wider' %}
+{% macro error_of(field) %}{% if refusal and refusal.error == 'invalid' and refusal.field == field %}{{ refusal.message }}{% endif %}{% endmacro %}
+
+{% block content %}
+{{ page_header(
+    icon_class='fas fa-exchange-alt',
+    title_text=_('Exchange rates'),
+    subtitle_text=_('Rates by date, entered by hand or fetched from a central bank'),
+    breadcrumbs=[{'text': _('Admin'), 'url': url_for('admin.admin_dashboard') if current_user.is_admin else None}, {'text': _('Exchange rates')}]
+) }}
+
+<p class="mb-6 text-sm text-text-muted-light dark:text-text-muted-dark">
+    <i class="fas fa-info-circle mr-1" aria-hidden="true"></i>{{ _('An invoice takes the rate of its date for hours, expenses and costs in another currency. An issued invoice keeps its rate.') }}
+</p>
+
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
+    <section class="lg:col-span-2 bg-card-light dark:bg-card-dark p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm">
+        <h2 class="text-lg font-semibold mb-1">{{ _('Add or correct a rate') }}</h2>
+        <p class="text-sm text-text-muted-light dark:text-text-muted-dark mb-4">{{ _('The rate is how much of the second currency one unit of the first one costs. It wins over the rate of a bank.') }}</p>
+        <form method="POST" action="{{ url_for('exchange_rates.save') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            {% if confirmation %}
+            <div role="alert" class="mb-4 p-4 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 text-sm text-amber-800 dark:text-amber-200">
+                <p>{{ refusal.message }}</p>
+                <p class="mt-1">{{ _('You entered: 1 %(base)s = %(rate)s %(quote)s for %(day)s.', base=typed.base_code, rate=typed.rate, quote=typed.quote_code, day=typed.date) }}</p>
+            </div>
+            {% endif %}
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {{ form_group('base_code', _('One unit of'), value=typed.base_code, required=True, placeholder='USD', attrs='maxlength="3"', autocomplete='off', error=error_of('base_code')|trim) }}
+                {{ form_group('quote_code', _('Costs in'), value=typed.quote_code, required=True, placeholder='EUR', attrs='maxlength="3"', autocomplete='off', error=error_of('quote_code')|trim) }}
+                {{ form_group('rate', _('Rate'), type='number', value=typed.rate, required=True, min='0', step='any', autocomplete='off', error=error_of('rate')|trim) }}
+                {{ form_group('date', _('Date'), type='date', value=typed.date, required=True, max=today, error=error_of('date')|trim) }}
+            </div>
+            <div class="flex flex-wrap gap-2 mt-4">
+                <button type="submit" class="btn btn-primary">{{ _('Save rate') }}</button>
+                {% if bank and not confirmation %}<button type="submit" name="fetch" value="1" formnovalidate class="btn btn-secondary">{{ _('Fetch from the bank') }}</button>{% endif %}
+                {% if confirmation %}<button type="submit" name="confirm" value="{{ confirmation }}" class="btn btn-secondary">{{ _('Save anyway') }}</button>{% endif %}
+            </div>
+        </form>
+    </section>
+
+    <section class="bg-card-light dark:bg-card-dark p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm">
+        <h2 class="text-lg font-semibold mb-1">{{ _('Rates of a central bank') }}</h2>
+        <p class="text-sm text-text-muted-light dark:text-text-muted-dark mb-4">
+            {% if bank %}{{ _('Missing rates are fetched from %(bank)s, which publishes them in %(currency)s.', bank=bank, currency=bank_currency) }}{% else %}{{ _('Off: nothing is fetched, rates are entered by hand.') }}{% endif %}
+        </p>
+        <form method="POST" action="{{ url_for('exchange_rates.choose_bank') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            {{ form_group('bank', _('Bank code'), value=bank or '', placeholder='ECB', attrs='maxlength="10"', autocomplete='off', help_text=_('A bank listed at frankfurter.dev, for example ECB. Leave empty to turn it off. Only currency codes, the bank and the date, or the first and last date of a report, are sent there.')) }}
+            <button type="submit" class="btn btn-secondary mt-4">{{ _('Save bank') }}</button>
+        </form>
+    </section>
+</div>
+
+<div class="bg-card-light dark:bg-card-dark rounded-xl border border-border-light dark:border-border-dark shadow-sm overflow-hidden">
+    {% if rates.items %}
+    <table class="w-full responsive-cards">
+        <thead class="bg-background-light dark:bg-background-dark">
+            <tr>
+                <th scope="col" class="{{ th }}">{{ _('Date') }}</th>
+                <th scope="col" class="{{ th }}">{{ _('Rate') }}</th>
+                <th scope="col" class="{{ th }}">{{ _('Reverse') }}</th>
+                <th scope="col" class="{{ th }}">{{ _('Source') }}</th>
+                <th scope="col" class="{{ th }}">{{ _('Actions') }}</th>
+            </tr>
+        </thead>
+        <tbody class="divide-y divide-border-light dark:divide-border-dark">
+            {% for rate in rates.items %}
+            <tr class="hover:bg-background-light dark:hover:bg-background-dark">
+                <td class="px-6 py-4" data-label="{{ _('Date') }}">{{ rate.date|format_date }}</td>
+                <td class="px-6 py-4 font-medium" data-label="{{ _('Rate') }}">{{ rate.text }}</td>
+                <td class="px-6 py-4 text-text-muted-light dark:text-text-muted-dark" data-label="{{ _('Reverse') }}">{{ rate.reverse_text }}</td>
+                <td class="px-6 py-4" data-label="{{ _('Source') }}">
+                    {% if rate.source == 'manual' or not rate.source %}{{ _('Entered by hand') }}{% else %}{{ rate.source }}{% endif %}
+                    {% if rate.published_on and rate.published_on != rate.date %}<span class="text-xs text-text-muted-light dark:text-text-muted-dark">({{ _('rate of %(day)s', day=rate.published_on|format_date) }})</span>{% endif %}
+                </td>
+                <td class="px-6 py-4 mobile-actions" data-label="{{ _('Actions') }}">
+                    <a href="{{ url_for('exchange_rates.index', base_code=rate.base_code, quote_code=rate.quote_code, date=rate.date.isoformat(), rate=rate.plain_rate) }}" class="btn btn-secondary btn-sm" aria-label="{{ _('Correct the rate %(rate)s', rate=rate.text) }}">{{ _('Correct') }}</a>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {{ pagination_nav(rates, 'exchange_rates.index', aria_label=_('Exchange rates pagination')) }}
+    {% else %}
+    {{ empty_state_compact('fas fa-exchange-alt', _('No exchange rates yet'), _('Enter the first rate above, or choose a central bank.')) }}
+    {% endif %}
+</div>
+{% endblock %}

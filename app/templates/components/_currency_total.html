@@ -1,0 +1,35 @@
+{# The currency of the totals of a report, and which exchange rates are missing. `total` is of `sum_in_currency` #}
+{% if total and total.converted %}
+{% set may_enter_rates = current_user.is_admin or current_user.has_permission('manage_settings') %}
+<div class="bg-card-light dark:bg-card-dark p-4 rounded-xl border border-border-light dark:border-border-dark shadow-sm mb-6">
+    <form method="GET" id="totalCurrencyForm" class="flex flex-wrap items-end gap-3">
+        {% for name, value in request.args.items() if name not in ('currency', 'page') %}
+        <input type="hidden" name="{{ name }}" value="{{ value }}">
+        {% endfor %}
+        <div>
+            <label for="total_currency" class="form-label">{{ _('Total in') }}</label>
+            <select id="total_currency" name="currency" class="form-input" aria-describedby="totalCurrencyHelp">
+                {% with selected = total.currency %}{% include 'components/_currency_options.html' %}{% endwith %}
+            </select>
+        </div>
+        <button type="submit" class="btn btn-secondary">{{ _('Show') }}</button>
+        <p id="totalCurrencyHelp" class="text-xs text-text-muted-light dark:text-text-muted-dark">{{ _('Each amount is converted at the exchange rate of its own date.') }}</p>
+    </form>
+    {% if total.missing %}
+    <div role="status" class="mt-4 p-4 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 text-sm text-amber-800 dark:text-amber-200">
+        <p class="font-medium">{{ _('No total in %(currency)s: exchange rates are missing.', currency=total.currency) }}</p>
+        <ul class="flex flex-wrap gap-x-4 gap-y-1 my-1">
+            {% for code, day in total.missing[:10] %}
+            <li>{% if may_enter_rates %}<a class="underline text-amber-800 dark:text-amber-200" href="{{ url_for('exchange_rates.index', base_code=code, quote_code=total.currency, date=day.isoformat()) }}">{{ code }} {{ day|format_date }}</a>{% else %}{{ code }} {{ day|format_date }}{% endif %}</li>
+            {% endfor %}
+            {% if total.missing|length > 10 %}<li>{{ _('and %(count)s more', count=total.missing|length - 10) }}</li>{% endif %}
+        </ul>
+        {% if may_enter_rates %}
+        <p>{{ _('Choose a date to enter its rate.') }}{% if not settings.exchange_rate_provider %} <a class="underline text-amber-800 dark:text-amber-200" href="{{ url_for('exchange_rates.index') }}">{{ _('Or choose a central bank in Exchange rates to fetch them.') }}</a>{% endif %}</p>
+        {% else %}
+        <p>{{ _('An administrator can enter them in Exchange rates.') }}</p>
+        {% endif %}
+    </div>
+    {% endif %}
+</div>
+{% endif %}

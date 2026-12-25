@@ -26,7 +26,7 @@
         <div class="flex items-center justify-between mb-2">
             <i class="fas fa-wallet fa-2x opacity-80"></i>
         </div>
-        <h3 class="text-3xl font-bold">{{ budget_status.budget_amount|format_currency }}</h3>
+        <h3 class="text-3xl font-bold">{{ budget_status.budget_amount|format_currency(project.effective_currency) }}</h3>
         <p class="text-sm opacity-90">{{ _('Total Budget') }}</p>
     </div>
 
@@ -35,7 +35,7 @@
         <div class="flex items-center justify-between mb-2">
             <i class="fas fa-chart-pie fa-2x opacity-80"></i>
         </div>
-        <h3 class="text-3xl font-bold">{{ budget_status.consumed_amount|format_currency }}</h3>
+        <h3 class="text-3xl font-bold">{{ budget_status.consumed_amount|format_currency(project.effective_currency) }}</h3>
         <p class="text-sm opacity-90">{{ _('Consumed') }} ({{ "%.1f"|format(budget_status.consumed_percentage) }}%)</p>
     </div>
 
@@ -44,7 +44,7 @@
         <div class="flex items-center justify-between mb-2">
             <i class="fas fa-piggy-bank fa-2x opacity-80"></i>
         </div>
-        <h3 class="text-3xl font-bold">{{ (budget_status.remaining_amount|abs)|format_currency }}</h3>
+        <h3 class="text-3xl font-bold">{{ (budget_status.remaining_amount|abs)|format_currency(project.effective_currency) }}</h3>
         <p class="text-sm opacity-90">{% if budget_status.remaining_amount >= 0 %}{{ _('Remaining') }}{% else %}{{ _('Over Budget') }}{% endif %}</p>
     </div>
 
@@ -71,13 +71,10 @@
     </div>
 </div>
 
-{% if budget_status.costs_not_counted %}
-<p class="text-sm text-text-muted-light dark:text-text-muted-dark mb-6">
-    <i class="fas fa-info-circle mr-1"></i>
-    {{ _('Project costs in other currencies are not included:') }}
-    {% for code, amount in budget_status.costs_not_counted.items() %}{% if not loop.first %} + {% endif %}{{ code }} {{ "{:,.2f}".format(amount) }}{% endfor %}
-</p>
-{% endif %}
+{% with not_counted = budget_status.costs_not_counted,
+        not_counted_label = none if project.effective_currency else _('Project costs in other currencies are not included:') %}
+{% include 'components/_amounts_not_counted.html' %}
+{% endwith %}
 
 <!-- Burn Rate & Completion Estimate -->
 <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
@@ -91,19 +88,19 @@
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div class="bg-blue-50 dark:bg-blue-900/20 p-4 rounded-lg">
                 <h6 class="text-xs text-text-muted-light dark:text-text-muted-dark mb-1">{{ _('Daily Burn Rate') }}</h6>
-                <p class="text-2xl font-bold text-blue-600 dark:text-blue-400">{{ burn_rate.daily_burn_rate|format_currency }}</p>
+                <p class="text-2xl font-bold text-blue-600 dark:text-blue-400">{{ burn_rate.daily_burn_rate|format_currency(project.effective_currency) }}</p>
             </div>
             <div class="bg-cyan-50 dark:bg-cyan-900/20 p-4 rounded-lg">
                 <h6 class="text-xs text-text-muted-light dark:text-text-muted-dark mb-1">{{ _('Weekly Burn Rate') }}</h6>
-                <p class="text-2xl font-bold text-cyan-600 dark:text-cyan-400">{{ burn_rate.weekly_burn_rate|format_currency }}</p>
+                <p class="text-2xl font-bold text-cyan-600 dark:text-cyan-400">{{ burn_rate.weekly_burn_rate|format_currency(project.effective_currency) }}</p>
             </div>
             <div class="bg-amber-50 dark:bg-amber-900/20 p-4 rounded-lg">
                 <h6 class="text-xs text-text-muted-light dark:text-text-muted-dark mb-1">{{ _('Monthly Burn Rate') }}</h6>
-                <p class="text-2xl font-bold text-amber-600 dark:text-amber-400">{{ burn_rate.monthly_burn_rate|format_currency }}</p>
+                <p class="text-2xl font-bold text-amber-600 dark:text-amber-400">{{ burn_rate.monthly_burn_rate|format_currency(project.effective_currency) }}</p>
             </div>
             <div class="bg-green-50 dark:bg-green-900/20 p-4 rounded-lg">
                 <h6 class="text-xs text-text-muted-light dark:text-text-muted-dark mb-1">{{ _('Period Total') }}</h6>
-                <p class="text-2xl font-bold text-green-600 dark:text-green-400">{{ burn_rate.period_total|format_currency }}</p>
+                <p class="text-2xl font-bold text-green-600 dark:text-green-400">{{ burn_rate.period_total|format_currency(project.effective_currency) }}</p>
             </div>
         </div>
         <p class="text-xs text-text-muted-light dark:text-text-muted-dark mt-4">
@@ -173,7 +170,7 @@
             {{ _('Trend') }}: {{ cost_trends.trend_direction|upper }}
         </span>
         <span class="inline-flex items-center px-3 py-1 rounded-full text-sm font-medium bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400">
-            {{ _('Average') }}: {{ cost_trends.average_cost_per_period|format_currency }}
+            {{ _('Average') }}: {{ cost_trends.average_cost_per_period|format_currency(project.effective_currency) }}
         </span>
         <span class="inline-flex items-center px-3 py-1 rounded-full text-sm font-medium bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-400">
             {{ _('Change') }}: {{ "%.1f"|format(cost_trends.trend_percentage) }}%
@@ -199,11 +196,11 @@
         </div>
         <div class="bg-green-50 dark:bg-green-900/20 p-4 rounded-lg">
             <h6 class="text-sm text-text-muted-light dark:text-text-muted-dark mb-1">{{ _('Total Cost') }}</h6>
-            <p class="text-2xl font-bold text-green-600 dark:text-green-400">{{ resource_allocation.total_cost|format_currency }}</p>
+            <p class="text-2xl font-bold text-green-600 dark:text-green-400">{{ resource_allocation.total_cost|format_currency(project.effective_currency) }}</p>
         </div>
         <div class="bg-cyan-50 dark:bg-cyan-900/20 p-4 rounded-lg">
             <h6 class="text-sm text-text-muted-light dark:text-text-muted-dark mb-1">{{ _('Hourly Rate') }}</h6>
-            <p class="text-2xl font-bold text-cyan-600 dark:text-cyan-400">{{ resource_allocation.hourly_rate|format_currency }}</p>
+            <p class="text-2xl font-bold text-cyan-600 dark:text-cyan-400">{{ resource_allocation.hourly_rate|format_currency(project.effective_currency) }}</p>
         </div>
     </div>
     <div class="overflow-x-auto">
@@ -225,7 +222,7 @@
                         <strong>{{ user.username }}</strong>
                     </td>
                     <td class="p-4" data-label="Hours">{{ "%.2f"|format(user.hours) }}</td>
-                    <td class="p-4" data-label="Cost">{{ user.cost|format_currency }}</td>
+                    <td class="p-4" data-label="Cost">{{ user.cost|format_currency(project.effective_currency) }}</td>
                     <td class="p-4" data-label="Hours %">
                         <div class="flex items-center gap-2">
                             <div class="flex-grow bg-gray-200 dark:bg-gray-700 rounded-full h-4 overflow-hidden" style="min-width: 100px;">
@@ -300,7 +297,7 @@
 
 <script src="{{ url_for('static', filename='vendor/chartjs/chart.umd.js') }}"></script>
 <script nonce="{{ csp_nonce() }}">
-window.BUDGET_CURRENCY_SYMBOL = {{ (settings.currency|currency_symbol)|tojson }};
+window.BUDGET_CURRENCY_SYMBOL = {{ ((project.effective_currency or settings.currency)|currency_symbol)|tojson }};
 function budgetFormatCurrency(value) {
     return window.BUDGET_CURRENCY_SYMBOL + ' ' + Number(value).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
@@ -349,7 +346,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 tooltip: {
                     callbacks: {
                         label: function(context) {
-                            return '{{ _("Cost") }}: $' + context.parsed.y.toFixed(2);
+                            return '{{ _("Cost") }}: {{ project.effective_currency|currency_symbol if project.effective_currency else "$" }}' + context.parsed.y.toFixed(2);
                         }
                     },
                     backgroundColor: isDarkMode ? '#1f2937' : '#ffffff',

@@ -42,7 +42,7 @@ Expenses are added on the **new-invoice step 1** and on the draft page (Expenses
 2. Choose the client, period, and projects
 3. Under Hours, review **expenses and project costs** for the period (all billable ones ticked by default)
 4. Pending approval shows **Approve** in the row when you may approve; rejected expenses are not listed; non-billable expenses are listed but unticked (ticking bills them without changing the flag)
-5. An expense or cost in another currency than the invoice shows a warning and is billed as-is
+5. An expense or cost in another currency than the invoice is [converted](INVOICE_FEATURE_README.md#invoices-in-another-currency) and shows both amounts; while the project and the client have no currency it shows a warning and is billed as-is
 6. **Create draft** (or save step 1) bills the ticked expenses and costs with the hours
 
 On the draft, the **Expenses** block supports View / Add / Replace receipt, × to remove, and **+ Log an expense** (approved immediately when logged by someone who may approve). **Before you issue** lists expenses still waiting for approval.
@@ -216,7 +216,6 @@ A: The expenses are automatically unlinked and become available for other invoic
 Potential future improvements to the expense feature:
 
 - Bulk expense import
-- Richer multi-currency conversion when expense currency differs from the invoice
 - Expense templates
 - Automated expense categorization
 - Integration with accounting systems

@@ -5,6 +5,9 @@ Used by api_v1.py and by domain-specific sub-blueprints (e.g. api_v1_time_entrie
 
 from flask import g, jsonify, request
 
+# 409: an amount cannot be converted into the currency of its invoice (``ConversionError.code``)
+CONVERSION_ERRORS = ("fx_rate_missing", "currency_missing", "draft_changed", "amount_too_large")
+
 
 def paginate_query(query, page=None, per_page=None):
     """Paginate a SQLAlchemy query."""

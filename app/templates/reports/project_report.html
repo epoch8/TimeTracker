@@ -1,12 +1,18 @@
 {% extends "base.html" %}
+{% from "components/cards.html" import currency_amounts, info_card %}
 
 {% block content %}
+{% set total = summary.total if summary else none %}
+{% set chosen = total.chosen if total else none %}
+{# Amounts have the code of their currency when there are several, or when it is not the one of the settings #}
+{% set name_currency = total and (total.converted or (summary.by_currency|first or currency) != currency) %}
 <div class="flex justify-between items-center mb-6">
     <h1 class="text-2xl font-bold">{{ _('Project Report') }}</h1>
 </div>
 
 <div class="bg-card-light dark:bg-card-dark p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm mb-6">
     <form method="GET" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
+        {% if chosen %}<input type="hidden" name="currency" value="{{ chosen }}">{% endif %}
         <div>
             <label for="project_id" class="form-label">
                 <i class="fas fa-project-diagram mr-1"></i>{{ _('Project') }}
@@ -50,14 +56,22 @@
 
     <!-- Export Buttons -->
     <div class="mt-4 flex flex-wrap gap-2">
-        <a href="{{ url_for('reports.export_project_excel', project_id=selected_project or '', user_id=selected_user or '', start_date=start_date, end_date=end_date) }}"
+        <a href="{{ url_for('reports.export_project_excel', project_id=selected_project or '', user_id=selected_user or '', start_date=start_date, end_date=end_date, currency=chosen) }}"
            class="bg-green-600 text-white px-4 py-2 rounded-lg hover:bg-green-700 inline-flex items-center">
             <i class="fas fa-file-excel mr-2"></i>Export to Excel
         </a>
     </div>
 </div>
 
+{% if total and total.converted %}
+<div class="mb-6">{{ info_card(_('Total Billable Amount'), currency_amounts(summary.by_currency, 'billable_amount', total)) }}</div>
+{% include 'components/_currency_total.html' %}
+{% endif %}
+
 <div class="bg-card-light dark:bg-card-dark p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm">
+    {% if summary and summary.amounts_hidden %}
+    <p class="mb-4 text-sm text-text-muted-light dark:text-text-muted-dark">{{ _('Some amounts are not shown: you do not have access to the rates of those projects.') }}</p>
+    {% endif %}
     <table class="w-full text-left responsive-cards">
         <thead>
             <tr>
@@ -73,7 +87,13 @@
                 <td class="p-2" data-label="Project">{{ project.name }}</td>
                 <td class="p-2" data-label="Total Hours">{{ "%.2f"|format(project.total_hours) }}</td>
                 <td class="p-2" data-label="Billable Hours">{{ "%.2f"|format(project.billable_hours) }}</td>
-                <td class="p-2" data-label="Billable Amount">{{ "%.2f"|format(project.billable_amount) }}</td>
+                <td class="p-2" data-label="Billable Amount">
+                    {%- if name_currency and project.by_currency -%}
+                    {%- for code, row in project.by_currency.items() %}<span class="block">{{ code }} {{ "%.2f"|format(row.billable_amount) }}</span>{% endfor -%}
+                    {%- else -%}
+                    {{ (project.currency or currency) ~ " " if name_currency and project.billable_amount is not none }}{{ "%.2f"|format(project.billable_amount) if project.billable_amount is not none else "-" }}
+                    {%- endif -%}
+                </td>
             </tr>
             {% else %}
             <tr>

@@ -82,6 +82,7 @@
                         {% endif %}
                         <span class="mr-6">{{ _('VAT') }} {{ "%.2f"|format(invoice.tax_rate or 0) }}% <strong id="issuedTax">{{ money(invoice.tax_amount) }} {{ invoice.currency_code }}</strong></span>
                         <span class="text-lg">{{ _('Total') }} <strong id="issuedTotal">{{ money(invoice.total_amount) }} {{ invoice.currency_code }}</strong></span>
+                        {% for line in invoice.rate_lines %}<span class="block text-xs text-text-muted-light dark:text-text-muted-dark">{{ _('Exchange rate') }}: {{ line.text }}{% if line.day %} ({{ line.day|format_date }}){% endif %}</span>{% endfor %}
                     </td>
                 </tr>
             </tfoot>

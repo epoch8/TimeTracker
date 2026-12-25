@@ -25,6 +25,8 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 
 import requests
 
+from app.utils.invoice_currency import billed_expenses, line_amount
+
 PEPPOL_BIS3_CUSTOMIZATION_ID = "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0"
 PEPPOL_BIS3_PROFILE_ID = "urn:fdc:peppol.eu:2017:poacc:billing:01:1.0"
 
@@ -372,14 +374,11 @@ def build_peppol_ubl_invoice_xml(
             if getattr(it, "tax_rate", None) is not None:
                 _it_tax = Decimal(str(it.tax_rate))
             _it_cat = getattr(it, "vat_category", None) or None
-            _line_total = getattr(it, "line_net", None)
-            if _line_total is None:
-                _line_total = getattr(it, "total_amount", 0)
             _add_line(
                 description=getattr(it, "description", "Item"),
                 quantity=getattr(it, "quantity", 1),
                 unit_price=getattr(it, "unit_price", 0),
-                line_total=_line_total,
+                line_total=line_amount(it, getattr(invoice, "fx_rates", None)),
                 line_tax_rate=_it_tax,
                 line_vat_category=_it_cat,
             )
@@ -387,9 +386,8 @@ def build_peppol_ubl_invoice_xml(
         pass
 
     # Expenses (linked to invoice)
+    expenses = billed_expenses(invoice)
     try:
-        expenses_rel = getattr(invoice, "expenses", None)
-        expenses = list(expenses_rel) if expenses_rel is not None else []
         for ex in expenses:
             desc = getattr(ex, "title", "Expense")
             if getattr(ex, "vendor", None):

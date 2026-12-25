@@ -36,6 +36,11 @@ class Payment(db.Model):
     def __repr__(self):
         return f"<Payment {self.amount} {self.currency or 'EUR'} for invoice {self.invoice_id}>"
 
+    @property
+    def currency_code(self) -> str:
+        """Currency of the amount: a payment saved without one is in the currency of its invoice."""
+        return self.currency or self.invoice.currency_code
+
     def calculate_net_amount(self):
         """Calculate net amount after fees"""
         if self.gateway_fee:
@@ -91,11 +96,26 @@ class CreditNote(db.Model):
     notes = db.Column(db.Text, nullable=True)
 
     # Relationships
-    items = db.relationship("CreditNoteItem", backref="credit_note", lazy="dynamic", cascade="all, delete-orphan")
+    items = db.relationship(
+        "CreditNoteItem",
+        backref="credit_note",
+        lazy="dynamic",
+        cascade="all, delete-orphan",
+        order_by="CreditNoteItem.position, CreditNoteItem.id",
+    )
     creator = db.relationship("User", backref="created_credit_notes", foreign_keys=[created_by])
 
     def __repr__(self):
         return f"<CreditNote {self.credit_number} for invoice {self.invoice_id}>"
+
+    @property
+    def is_issued(self) -> bool:
+        """The client was given this credit, so it reduces what is owed; a draft does not.
+
+        Notes made before statuses existed (migration 212) are labelled drafts although the client has them.
+        They have no ``total_amount``: every note made since has it calculated from its lines.
+        """
+        return self.status == "issued" or not self.total_amount
 
     # ------------------------------------------------------------------
     # Totals
@@ -206,7 +226,12 @@ class CreditNoteItem(db.Model):
         self.discount_amount = Decimal(str(discount_amount)) if discount_amount is not None else Decimal("0")
         self.position = int(position) if position is not None else 0
         self.invoice_item_id = invoice_item_id
-        self.total_amount = self.line_net
+        self.total_amount = self._net_amount()
+
+    def _gross_amount(self) -> Decimal:
+        """Quantity x unit price; a quantity of zero is zero, as on the invoice."""
+        quantity = 1 if self.quantity is None else self.quantity
+        return Decimal(str(quantity)) * Decimal(str(self.unit_price or 0))
 
     @property
     def line_discount_total(self) -> Decimal:
@@ -215,14 +240,22 @@ class CreditNoteItem(db.Model):
             return disc_amt
         disc_pct = Decimal(str(self.discount_percent or 0))
         if disc_pct:
-            gross = Decimal(str(self.quantity or 1)) * Decimal(str(self.unit_price or 0))
-            return (gross * disc_pct / 100).quantize(Decimal("0.01"))
+            # Not rounded, as on the invoice line: a cent per line would add up
+            return self._gross_amount() * disc_pct / 100
         return Decimal("0")
+
+    def _net_amount(self) -> Decimal:
+        """Gross amount less the line discount."""
+        gross = self._gross_amount()
+        net = gross - self.line_discount_total
+        # A discount cannot take an ordinary line below zero. A line that is negative itself (a
+        # correction on the invoice) keeps its sign, otherwise the note credits more than was billed.
+        return net if gross < 0 else max(Decimal("0"), net)
 
     @property
     def line_net(self) -> Decimal:
-        gross = Decimal(str(self.quantity or 1)) * Decimal(str(self.unit_price or 0))
-        return max(Decimal("0"), gross - self.line_discount_total)
+        """The amount saved with the note, so that an issued note is always exported with the same lines."""
+        return Decimal(str(self.total_amount or 0))
 
     def to_dict(self):
         return {

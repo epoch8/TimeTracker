@@ -172,13 +172,13 @@ def test_client_report_shows_each_currency(two_currencies, report):
     cards, rows = report()
     assert cards == {
         "Total Invoiced": ["EUR 3000.00", "USD 5000.00"],
-        "Paid": ["EUR 2000.00", "USD 0.00"],
+        "Paid": ["EUR 2400.00", "USD 0.00"],
         "Outstanding": ["EUR 600.00", "USD 5000.00"],
     }
     assert [(label, Decimal(amount), code) for label, amount, code in rows] == [
         ("Total Invoiced", Decimal("3000"), "EUR"),
         ("Total Invoiced", Decimal("5000"), "USD"),
-        ("Paid", Decimal("2000"), "EUR"),
+        ("Paid", Decimal("2400"), "EUR"),
         ("Paid", Decimal("0"), "USD"),
         ("Outstanding", Decimal("600"), "EUR"),
         ("Outstanding", Decimal("5000"), "USD"),
@@ -211,10 +211,10 @@ def test_one_currency_looks_as_before(add_invoice, invoice_cards, report, curren
     cards, rows = report()
     assert cards == {
         "Total Invoiced": ["3000.00", currency],
-        "Paid": ["0.00", currency],
+        "Paid": ["400.00", currency],
         "Outstanding": ["2600.00", currency],
     }
-    assert rows == [["Total Invoiced", "3000.00"], ["Paid", "0"], ["Outstanding", "2600.00"]]
+    assert rows == [["Total Invoiced", "3000.00"], ["Paid", "400.00"], ["Outstanding", "2600.00"]]
 
 
 def test_no_invoices_looks_as_before(invoice_cards, report):

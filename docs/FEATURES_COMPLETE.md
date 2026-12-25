@@ -510,7 +510,7 @@ TimeTracker is a comprehensive, self-hosted time tracking and project management
 #### 48. **Multi-Currency Support**
 - Multiple currency support
 - Currency selection per invoice
-- Exchange rate tracking
+- Exchange rates by date, entered by hand or fetched from a central bank (Admin → Exchange rates)
 - Currency conversion
 - Multi-currency reporting
 

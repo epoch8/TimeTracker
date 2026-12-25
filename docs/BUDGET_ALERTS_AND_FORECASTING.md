@@ -18,8 +18,17 @@ The Budget Alerts & Forecasting feature provides comprehensive budget monitoring
 
 The system continuously monitors budget consumption for all active projects with defined budgets. Budget consumption is calculated based on:
 
-- **Billable Time Entries**: Hours worked multiplied by the project's hourly rate
-- **Project Costs**: Direct expenses marked as billable (materials, travel, equipment, etc.), in the default currency from Settings. Costs in another currency are not converted or added; the project budget page lists them separately and `/api/budget/status/<project_id>` returns them as `costs_not_counted`
+- **Billable Time Entries**: Hours worked multiplied by the rate an invoice would use for the entry: the person's own rate on the project for that date, then the project's rate for that date, the project's hourly rate, and the client's default rate. Each entry's hours are rounded to 0.01 h first, as on invoice lines
+- **Project Costs**: Direct expenses marked as billable (materials, travel, equipment, etc.), in the currency of the budget. Costs in another currency are not converted or added; the project budget page lists them separately and `/api/budget/status/<project_id>` returns them as `costs_not_counted`
+
+#### Currency of a budget
+
+- A project uses its own **Currency**, else the currency of its client. When neither is filled in, the budget is in the default currency from Settings
+- The budget, the project's hourly rate and its rate overrides are in this currency; the client's default rate is in the client's currency. Hours at a client rate in another currency are not converted: they are left out of the budget used, burn rate and estimates, and listed with the costs in other currencies on the budget overview, the budget page and the project page; the project list marks such a budget. **Budget alerts do not count them either**: set an hourly rate on the project to have its hours counted
+- Once a project has time entries, invoices, expenses or costs, its currency cannot be changed; a client's currency is fixed by any of these on the client or its projects. A new project of the same client can have another currency
+- Filling in an empty currency is always possible. If the project or client has unbilled billable expenses or costs, or active recurring invoices, in another currency, or hours that no longer count because of the client's rate, a warning says how many
+- The totals on the project page, its dashboard, cost list and health page are in this currency too, and name the amounts in other currencies that they leave out. Without a currency they add up all costs, as before
+- An invoice keeps its own currency: hours, expenses and costs in another one are converted at the exchange rate of its date, see [Invoices in another currency](INVOICE_FEATURE_README.md#invoices-in-another-currency)
 
 ### 2. Budget Alerts
 
@@ -277,6 +286,8 @@ Get resource allocation analysis
 }
 ```
 
+`cost` uses each person's own rate; `hourly_rate` is the project's hourly rate.
+
 ### GET `/api/budget/cost-trends/<project_id>`
 Get cost trend analysis
 
@@ -312,6 +323,7 @@ Get comprehensive budget status
   "status": "critical",
   "threshold_percent": 80,
   "costs_not_counted": {},
+  "currency_code": "USD",
   "project_name": "Project Alpha",
   "project_id": 123
 }
@@ -380,8 +392,12 @@ Get summary of all budget alerts and project statuses
   "warning": 4,
   "critical": 2,
   "over_budget": 1,
-  "total_budget": 150000.00,
-  "total_consumed": 98500.00,
+  "total_budget": null,
+  "total_consumed": null,
+  "by_currency": {
+    "EUR": {"total_budget": 100000.00, "total_consumed": 60500.00},
+    "USD": {"total_budget": 50000.00, "total_consumed": 38000.00}
+  },
   "projects": [ /* budget status for each project */ ],
   "alert_stats": {
     "total_alerts": 12,
@@ -390,6 +406,8 @@ Get summary of all budget alerts and project statuses
   }
 }
 ```
+
+`by_currency` has the totals of each currency. `total_budget` and `total_consumed` are `null` when there are several: different currencies are not added up.
 
 ## Database Schema
 
@@ -467,7 +485,7 @@ scheduler.add_job(
 ### Access Control
 
 - **Admin Users**: Full access to all budget features for all projects
-- **Regular Users**: Access to budget information for projects they have worked on
+- **Regular Users**: Access to budget information for projects they have worked on. When somebody has a rate of their own on the project (Rates page), the user must also be able to open the project, because its amounts would show that rate. Without that, the budget API of the project returns `403`, its budget page redirects, and lists, totals and alerts leave the project out
 - **Budget Dashboard**: Available to all authenticated users
 - **Alert Acknowledgment**: Available to users with access to the project
 - **Manual Alert Checking**: Admin only
@@ -524,7 +542,7 @@ scheduler.add_job(
 ### Inaccurate Burn Rate Calculations
 
 - Ensure time entries have `billable` flag set correctly
-- Verify that project `hourly_rate` is set
+- Verify that a rate is set: the project's `hourly_rate`, a rate override on the project's Rates page, or the client's default rate
 - Check that time entries have `end_time` set (completed entries)
 - Review the analysis period (try different `days` values)
 
@@ -579,7 +597,7 @@ Potential future improvements:
 2. **Custom Alert Thresholds**: Allow multiple custom thresholds per project
 3. **Enhanced forecast models**: Refine completion-date confidence and support optional project deadlines on the `Project` model
 4. **Budget Templates**: Create reusable budget templates for similar projects
-5. **Multi-Currency Support**: Handle projects with different currencies
+5. **Currency Conversion**: Count costs in other currencies at an exchange rate
 6. **Budget Revisions**: Track budget changes and revisions over time
 7. **What-If Analysis**: Simulate different scenarios and their impact on budget
 8. **Export Reports**: Generate PDF/Excel reports of budget analysis

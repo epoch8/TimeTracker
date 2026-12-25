@@ -41,8 +41,7 @@
     </form>
 </div>
 
-{% set total_costs = costs|sum(attribute='amount') %}
-{% set billable_costs = costs|selectattr('billable')|list|sum(attribute='amount') %}
+{% set unit = ' ' ~ project.effective_currency if project.effective_currency else '' %}
 
 <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6 mb-6">
     <div class="bg-card-light dark:bg-card-dark p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm">
@@ -51,17 +50,18 @@
     </div>
     <div class="bg-card-light dark:bg-card-dark p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm">
         <h3 class="text-sm font-medium text-text-muted-light dark:text-text-muted-dark">{{ _('Total Amount') }}</h3>
-        <p class="text-2xl font-bold mt-2">{{ '%.2f'|format(total_costs) }}</p>
+        <p class="text-2xl font-bold mt-2">{{ '%.2f'|format(totals.total) }}{{ unit }}</p>
     </div>
     <div class="bg-card-light dark:bg-card-dark p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm">
         <h3 class="text-sm font-medium text-text-muted-light dark:text-text-muted-dark">{{ _('Billable Amount') }}</h3>
-        <p class="text-2xl font-bold mt-2">{{ '%.2f'|format(billable_costs) }}</p>
+        <p class="text-2xl font-bold mt-2">{{ '%.2f'|format(totals.billable) }}{{ unit }}</p>
     </div>
     <div class="bg-card-light dark:bg-card-dark p-6 rounded-xl border border-border-light dark:border-border-dark shadow-sm">
         <h3 class="text-sm font-medium text-text-muted-light dark:text-text-muted-dark">{{ _('Categories') }}</h3>
         <p class="text-2xl font-bold mt-2">{{ category_breakdown|length }}</p>
     </div>
 </div>
+{% with not_counted = totals.not_counted %}{% include 'components/_amounts_not_counted.html' %}{% endwith %}
 
 {% if costs %}
 <div class="bg-card-light dark:bg-card-dark rounded-xl border border-border-light dark:border-border-dark shadow-sm overflow-hidden">
@@ -134,7 +134,7 @@
         {% for item in category_breakdown %}
         <div class="p-4 rounded border border-border-light dark:border-border-dark">
             <div class="text-sm text-text-muted-light dark:text-text-muted-dark">{{ item.category }}</div>
-            <div class="text-xl font-bold">{{ '%.2f'|format(item.total_amount) }}</div>
+            <div class="text-xl font-bold">{{ '%.2f'|format(item.total_amount) }}{{ unit }}</div>
             <div class="text-xs text-text-muted-light dark:text-text-muted-dark">{{ item.count }} {{ _('item(s)') }}</div>
         </div>
         {% endfor %}

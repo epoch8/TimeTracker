@@ -1,0 +1,4 @@
+{# Options of a currency select; `selected` is the code chosen #}
+{% for code in currency_options(selected) %}
+<option value="{{ code }}" {% if code == selected %}selected{% endif %}>{{ code }}</option>
+{% endfor %}

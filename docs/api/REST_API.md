@@ -300,13 +300,16 @@ Returns productivity aggregates for the **current user** only (completed time en
     { "date": "2026-04-10", "hours": 0.0 }
   ],
   "estimated_value_tracked": 1234.56,
-  "estimated_value_currency": "EUR"
+  "estimated_value_currency": "EUR",
+  "by_currency": { "EUR": { "estimated_value_tracked": 1234.56 } },
+  "amounts_hidden": false
 }
 ```
 
 - **`most_productive_day`:** English weekday name (`Sunday`–`Saturday`) with the highest total tracked time across all history, or **`null`** when there is no qualifying data.
 - **`last_7_days`:** seven objects in chronological order for the last seven **local** calendar days (app timezone), including days with **0** hours.
-- **`estimated_value_tracked`:** `null` when the estimated billable total is zero or no rate applies; otherwise `hours ×` resolved rate using **`COALESCE(project.hourly_rate, entry client default, project client default)`** (see server implementation in `StatsService`). **`estimated_value_currency`** comes from **Settings → currency** with application default fallback.
+- **`estimated_value_tracked`:** what all hours of the user are worth at the rates of an invoice: the person's own rate and the rate for the date, then the project's, then the client's. `null` when it is zero, no rate applies or the hours are worth amounts in several currencies: those are in **`by_currency`**. **`estimated_value_currency`** is the currency of the amount, or the one of **Settings → currency** without a single amount.
+- **`amounts_hidden`:** `true` when the user has hours on projects with personal rates that they may not see; no amount includes them.
 
 #### This week vs last week (hours by day)
 
@@ -342,6 +345,30 @@ Returns a **partial calendar week** (Monday 00:00 local time through **now**) co
 - **`change_percent`:** percent change of **`current_week.total_hours`** vs **`last_week.total_hours`**, rounded to one decimal. **`null`** when last week’s total is zero (avoid division by zero).
 
 The main dashboard renders this as a grouped bar chart (Chart.js) with a short summary line; data is loaded by `app/static/dashboard-enhancements.js` on dashboard refresh.
+
+#### Payment totals per currency
+
+```
+GET /api/payments/stats
+GET /api/analytics/summary-with-comparison
+GET /api/analytics/payments-over-time
+GET /api/analytics/payments-by-status
+GET /api/analytics/payments-by-method
+GET /api/analytics/payment-summary
+GET /api/analytics/revenue-metrics
+GET /api/analytics/revenue-vs-payments
+```
+
+These session routes of the web UI never add up or convert amounts in different currencies.
+
+- **`by_currency`:** maps a currency code to its amounts, under the names of the single numbers next to it (for example `total_payments`). With payments in several currencies, those single numbers are **`null`**.
+- **Charts** (`payments-over-time`, `payments-by-status`, `payments-by-method`): the dataset is in one currency, named in **`currency`**: the one of **Settings → currency**, or the first by alphabet when no payment is in it. `by_currency` maps each code to its amount per day, status or method.
+- **`payment-summary`:** `amount_change` is also **`null`** when the previous period has payments in another currency than this one.
+- **`revenue-metrics`, `revenue-vs-payments`:** the hours of projects with an hourly rate are valued at the rates of an invoice, in the currencies of the projects. With several of them, `total_revenue`, `avg_hourly_rate`, `potential_revenue`, `outstanding` and `collection_rate` are **`null`**. **`currency`** is chosen as for the charts, and `project_labels` with `project_revenue` have the projects in it.
+- **`revenue-vs-payments`:** with payments in another currency than `currency`, `actual_payments`, `outstanding` and `collection_rate` are **`null`**. A code in `by_currency` has only the amounts that there are in it.
+- **`amounts_hidden`** (both) is `true` when the user has hours on projects with personal rates that they may not see. No amount includes these, and `avg_hourly_rate`, `outstanding` and `collection_rate` are **`null`**.
+
+`GET /api/analytics/profitability` follows the same rule for each project: `currency` is the one of its hours, and `revenue`, `expenses` or `project_costs` with money in another currency is **`null`**, together with `margin` and `margin_percent`. `by_currency` has the three amounts for each code.
 
 #### Personal productivity stats
 
@@ -536,10 +563,13 @@ POST /api/v1/projects
   "description": "Project description",
   "client_id": 5,
   "hourly_rate": 75.00,
+  "currency_code": "USD",
   "estimated_hours": 100,
   "status": "active"
 }
 ```
+
+`currency_code` is optional: without it the project uses its client's currency. Project answers contain `currency_code` and `effective_currency` (the project's, else the client's, else `null`: the default currency from Settings applies). With a currency, `total_costs`, `total_billable_costs` and `total_project_value` count only amounts in it, and `amounts_not_counted` contains the rest, e.g. `{"EUR": 100.0}`; `GET /api/v1/projects/{project_id}/health` returns the same field in `budget`.
 
 #### Update Project
 ```
@@ -547,6 +577,8 @@ PUT /api/v1/projects/{project_id}
 ```
 
 **Required Scope:** `write:projects`
+
+**409** `currency_change_blocked`: the project has hours or documents, and `currency_code` or a `client_id` with another currency would change its currency. Filling in an empty currency is accepted; `warnings` then names unbilled expenses, costs and active recurring invoices in other currencies, and hours that no longer count because of the client's rate. An unknown code is a **400**.
 
 #### Archive Project
 ```
@@ -901,9 +933,12 @@ POST /api/v1/clients
   "name": "Acme Corp",
   "email": "contact@acme.com",
   "company": "Acme Corporation",
-  "phone": "+1-555-0123"
+  "phone": "+1-555-0123",
+  "currency_code": "USD"
 }
 ```
+
+`currency_code` is optional. With `PUT`/`PATCH /api/v1/clients/{client_id}` a different code is refused with **409** `currency_change_blocked` once the client has hours or documents; set the currency on the project instead.
 
 ### CRM — Deals, Leads, Contacts
 
@@ -1280,9 +1315,9 @@ Scopes: `read:invoices` / `write:invoices` (see [API_TOKEN_SCOPES.md](API_TOKEN_
 | Method | Path | Scope | Notes |
 |--------|------|-------|-------|
 | `GET` | `/invoices` | `read:invoices` | List (paginated; optional `status`); includes `currency_code` |
-| `GET` | `/invoices/{id}` | `read:invoices` | Detail with line items and payments; includes `currency_code` |
+| `GET` | `/invoices/{id}` | `read:invoices` | Detail with line items and payments; includes `currency_code` and `fx_rates`, see below |
 | `POST` | `/invoices` | `write:invoices` | Create draft |
-| `PUT`/`PATCH` | `/invoices/{id}` | `write:invoices` | Update draft fields |
+| `PUT`/`PATCH` | `/invoices/{id}` | `write:invoices` | Update draft fields. Once issued, **409** `invoice_issued` for a different `currency_code`, `issue_date` or `tax_rate` (the same values are accepted). A draft with completed payments: **409** `invoice_has_payments` for a different `currency_code`. Another `currency_code` or `issue_date` converts the amounts of the draft again |
 | `PUT` | `/invoices/{id}/items` | `write:invoices` | Replace draft line items (rows may include line `id`) |
 | `POST` | `/invoices/from-time-entries` | `write:invoices` | Create draft from time entries; optional `hours_layout`, `line_template` |
 | `POST` | `/invoices/{id}/generate-from-time` | `write:invoices` | Add/rebuild hours on a draft; optional `hours_layout`, `line_template`, `replace_existing` |
@@ -1297,7 +1332,11 @@ Scopes: `read:invoices` / `write:invoices` (see [API_TOKEN_SCOPES.md](API_TOKEN_
 
 **Hours layouts** (`hours_layout`): per-entry, by task, by person, by task+person, one line per project, or `none` (do not add hours). Unknown layout → `400`. Responses may include `warnings` (e.g. zero rate).
 
+**Another currency than the project's:** hours, expenses and costs are converted at the exchange rate of `issue_date` when the project or its client has a currency. `fx_rates` contains the rates used, e.g. `{"USD": {"rate": "0.92", "text": "1 EUR = 1.087 USD", "on": "2026-03-02", "set": false}}`: `rate` is the price of one unit in the invoice's currency, `on` the day it was published, `set` whether a person entered it. It is `{}` when no rate was needed and `null` when nothing is converted. `from-time-entries`, `generate-from-time`, `PUT`/`PATCH`, `POST /clients/{id}/invoice-unbilled` and `POST /recurring-invoices/{id}/generate` change nothing and return **409** `fx_rate_missing` when there is no rate (`details`: `from`, `to`, `date`; add it with `POST /exchange-rates`), or `currency_missing` when it is not known what currency a rate is in (`details`: `client_id` or `project_id`). Changing the currency of an expense or a project cost on a draft invoice also returns `fx_rate_missing`. The same addresses return **409** `draft_changed` when somebody else changed or issued the draft meanwhile (read it again and repeat the request). Those of invoices also return `amount_too_large` when the converted amounts do not fit on an invoice; a change of an expense that does not fit is refused with **400**. Goods are not converted: with another `currency_code` they keep their number, so check their prices.
+
 Related reports (admin): `GET /api/v1/reports/unbilled`, `GET /api/v1/reports/expenses`, `GET /api/v1/reports/missing-hours`. Expense category list: `GET /api/v1/expense-categories`. MCP tooling: [MCP.md](../integrations/MCP.md).
+
+Both `reports/unbilled` and `reports/expenses` keep currencies apart: `by_currency` has the amounts, in total and in each row, e.g. `{"EUR": {"total_amount": 530.0}, "USD": {"total_amount": 1300.0}}`, and `total_amount` (`amount` and `hourly_rate` in a project row of `reports/unbilled`) is `null` when there are several. `currency` of `reports/unbilled` is the one of the total, or the one of **Settings → currency** without a single total; that of a project row is `null` with several.
 
 ### Credit notes
 
@@ -1305,15 +1344,23 @@ Related reports (admin): `GET /api/v1/reports/unbilled`, `GET /api/v1/reports/ex
 |--------|------|-------|-------|
 | `GET` | `/credit-notes` | `read:invoices` | List (optional `invoice_id`) |
 | `GET` | `/credit-notes/{id}` | `read:invoices` | Detail |
-| `POST` | `/credit-notes` | `write:invoices` | Body: `invoice_id`, `amount`, optional `reason` |
-| `PUT`/`PATCH` | `/credit-notes/{id}` | `write:invoices` | Update amount/reason |
-| `DELETE` | `/credit-notes/{id}` | `write:invoices` | Delete |
+| `POST` | `/credit-notes` | `write:invoices` | Body: `invoice_id`, `amount` (0.01 to 99999999.99), optional `reason`, optional `issue` (boolean). Without `"issue": true` the note is a draft and does not reduce what is owed; a note for a draft invoice cannot be issued |
+| `PUT`/`PATCH` | `/credit-notes/{id}` | `write:invoices` | Update amount/reason. A note made from invoice lines keeps its amount (400): delete it and create a new one |
+| `DELETE` | `/credit-notes/{id}` | `write:invoices` | Delete. The amount of an issued note is owed again |
 | `GET` | `/credit-notes/{id}/pdf` | `read:invoices` | PDF download |
 | `GET` | `/credit-notes/{id}/ubl` | `read:invoices` | UBL CreditNote XML |
 
+### Exchange rates
+
+| Method | Path | Scope | Notes |
+|--------|------|-------|-------|
+| `GET` | `/exchange-rates` | `read:invoices` | The latest 200 rates; optional `base_code`, `quote_code`, `date`. `published_on` is the day the bank published a fetched rate, `null` for an entered one |
+| `POST` | `/exchange-rates` | `admin:all` | Body: `base_code`, `quote_code`, `rate`, `date`, optional `source`. `rate` is how much of `quote_code` one unit of `base_code` costs. Currencies that are not listed yet are added. **400** for a rate that is not above zero, a future date or a wrong code; **409** `exchange_rate_exists` when the pair already has a rate for the day, in either direction |
+| `PUT`/`PATCH` | `/exchange-rates/{id}` | `admin:all` | Correct `rate`, `date` or `source`, with the same errors; **400** when none of them is sent. A corrected rate counts as entered and wins over the rate of a bank |
+
 ### Payments
 
-Payment CRUD lives under `/api/v1/payments` (`read:invoices` / `write:invoices`). Recording a completed payment that fully settles an invoice emits `invoice.paid`; refunds emit `payment.refunded`. See [Webhooks](../features/webhooks.md).
+Payment CRUD lives under `/api/v1/payments` (`read:payments` / `write:payments`). Recording a completed payment that fully settles an invoice emits `invoice.paid`; refunds emit `payment.refunded`. A payment counts only in the currency of its invoice: another `currency` returns **409** `currency_mismatch`, and amounts are never converted. Without `currency` a new payment is in the one of the invoice. See [Webhooks](../features/webhooks.md).
 
 ## Webhook Support
 

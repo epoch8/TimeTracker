@@ -4,6 +4,9 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+import stripe
+
 from app.payments.registry import PROVIDERS
 from app.payments.stripe_provider import StripeProvider
 from app.utils.stripe_integration import StripeIntegration
@@ -133,3 +136,13 @@ def test_stripe_payment_intent_amount_for_zero_decimal_currency():
         )
     assert result["success"] is True
     assert create.call_args.kwargs["amount"] == 10000
+
+
+@pytest.mark.unit
+def test_refund_of_the_stripe_library_is_read():
+    """The library gives an object, not a dict"""
+    provider = StripeProvider({"api_key": "sk_test"}, is_test_mode=True)
+    refund = stripe.Refund.construct_from({"id": "re_1", "object": "refund"}, "sk_test")
+    with patch("stripe.Refund.create", return_value=refund):
+        refunded = provider.refund(gateway_transaction_id="pi_1", amount=Decimal("100"), currency="EUR")
+    assert refunded == {"success": True, "refund_id": "re_1"}

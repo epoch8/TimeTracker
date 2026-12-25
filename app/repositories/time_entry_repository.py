@@ -2,16 +2,20 @@
 Repository for time entry data access operations.
 """
 
-from datetime import datetime
-from typing import List, Optional
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+from typing import Iterable, List, Optional, Tuple
 
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import joinedload
 
 from app import db
 from app.constants import TimeEntrySource, TimeEntryStatus
-from app.models import Project, Task, TimeEntry, User
+from app.models import Client, Project, Task, TimeEntry, User
 from app.repositories.base_repository import BaseRepository
+
+# Hours of an entry in hundredths of an hour (36 s), half up, in whole numbers
+HUNDREDTHS = (TimeEntry.duration_seconds + 18) // 36
 
 
 class TimeEntryRepository(BaseRepository[TimeEntry]):
@@ -317,3 +321,69 @@ class TimeEntryRepository(BaseRepository[TimeEntry]):
             query = query.filter(TimeEntry.user_id == user_id)
         rows = query.all()
         return [(r.task_id, int(r.total_seconds or 0), r.entry_count) for r in rows]
+
+    def get_hours_by_period(
+        self,
+        project_ids: Iterable[int],
+        period_starts: Optional[List[date]] = None,
+        start: Optional[date] = None,
+        end: Optional[date] = None,
+        user_id: Optional[int] = None,
+        billable_only: bool = True,
+    ) -> List[Tuple[int, int, date, int]]:
+        """
+        Return (project_id, user_id, first day of the period, hours) of finished entries,
+        the hours rounded per entry like on an invoice line and given in hundredths of an hour.
+        The periods begin on period_starts (sorted; the first begins with the first hours counted); without them each day
+        is one.
+        start and end are the first and the last day counted, user_id the only person counted.
+        """
+        from sqlalchemy import case, func
+
+        keys = [TimeEntry.project_id, TimeEntry.user_id]
+        if period_starts is None:
+            keys.append(func.date(TimeEntry.start_time, type_=db.Date).label("period"))
+        elif len(period_starts) > 1:
+            ends = enumerate(period_starts[1:])
+            periods = [(TimeEntry.start_time < datetime.combine(day, time.min), number) for number, day in ends]
+            keys.append(case(*periods, else_=len(periods)).label("period"))
+        query = db.session.query(func.sum(HUNDREDTHS), *keys).filter(
+            TimeEntry.project_id.in_(project_ids),
+            TimeEntry.end_time.isnot(None),
+            TimeEntry.duration_seconds > 0,
+        )
+        if billable_only:
+            query = query.filter(TimeEntry.billable.is_(True))
+        if user_id is not None:
+            query = query.filter(TimeEntry.user_id == user_id)
+        if start is not None:
+            query = query.filter(TimeEntry.start_time >= datetime.combine(start, time.min))
+        if end is not None:
+            query = query.filter(TimeEntry.start_time < datetime.combine(end + timedelta(days=1), time.min))
+        return [
+            (
+                project_id,
+                user_id,
+                period[0] if period_starts is None else period_starts[period[0] if period else 0],
+                total,
+            )
+            for total, project_id, user_id, *period in query.group_by(*keys)
+        ]
+
+    def get_hours_without_project(self, user_id: int) -> List[Tuple[Decimal, Optional[str], int]]:
+        """
+        Return (hourly rate, currency code, hours) of the person's finished entries logged on clients with a rate,
+        the hours as in ``get_hours_by_period``.
+        """
+        from sqlalchemy import func
+
+        keys = [Client.default_hourly_rate, Client.currency_code]
+        query = db.session.query(*keys, func.sum(HUNDREDTHS)).join(TimeEntry, TimeEntry.client_id == Client.id)
+        query = query.filter(
+            TimeEntry.project_id.is_(None),
+            TimeEntry.user_id == user_id,
+            TimeEntry.end_time.isnot(None),
+            TimeEntry.duration_seconds > 0,
+            Client.default_hourly_rate > 0,
+        )
+        return [tuple(row) for row in query.group_by(*keys)]

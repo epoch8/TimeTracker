@@ -1,12 +1,14 @@
 """Aggregated project health metrics."""
 
 from datetime import date, datetime, timedelta
-from typing import Any, Dict, List
+from decimal import Decimal
+from typing import Any, Dict, List, Tuple
 
 from sqlalchemy import func
 
 from app import db
 from app.models import Expense, Milestone, Project, Task, TimeEntry, User
+from app.utils.hour_rates import billable_hours_amount, round_money
 
 
 class ProjectHealthService:
@@ -24,12 +26,7 @@ class ProjectHealthService:
 
         time_cost = float(project.billable_time_amount or 0)
         extra_costs = float(project.total_costs or 0)
-        expenses_total = float(
-            db.session.query(func.coalesce(func.sum(Expense.amount + func.coalesce(Expense.tax_amount, 0)), 0))
-            .filter(Expense.project_id == project.id)
-            .scalar()
-            or 0
-        )
+        expenses_total, not_counted = ProjectHealthService._expenses_and_not_counted(project)
         consumed = time_cost + extra_costs + expenses_total
         budget = float(project.budget_amount) if project.budget_amount else 0.0
         burn_pct = round((consumed / budget) * 100, 1) if budget else 0.0
@@ -82,6 +79,7 @@ class ProjectHealthService:
                 "amount": budget,
                 "consumed": round(consumed, 2),
                 "burn_percent": burn_pct,
+                "amounts_not_counted": not_counted,
             },
             "tasks": {
                 "total": total_tasks,
@@ -109,25 +107,26 @@ class ProjectHealthService:
         }
 
     @staticmethod
+    def _expenses_and_not_counted(project: Project) -> Tuple[float, Dict[str, float]]:
+        """Expenses that count (in the project's currency when it has one), and all amounts left out by currency."""
+        amount = func.sum(Expense.amount + func.coalesce(Expense.tax_amount, 0))
+        query = db.session.query(Expense.currency_code, amount).filter(Expense.project_id == project.id)
+        counted, left_out = Decimal("0"), project.amounts_not_counted
+        for stored_code, total in query.group_by(Expense.currency_code):
+            code = stored_code.strip().upper()
+            if project.effective_currency in (None, code):
+                counted += Decimal(str(total))
+            else:
+                left_out[code] = round(left_out.get(code, 0.0) + float(total), 2)
+        return float(counted), dict(sorted(left_out.items()))
+
+    @staticmethod
     def _weekly_spend(project: Project, weeks: int = 12) -> List[Dict[str, Any]]:
         end = date.today()
         start = end - timedelta(days=weeks * 7)
-        start_dt = datetime.combine(start, datetime.min.time())
-        entries = (
-            TimeEntry.query.filter(
-                TimeEntry.project_id == project.id,
-                TimeEntry.end_time.isnot(None),
-                TimeEntry.start_time >= start_dt,
-            )
-            .with_entities(TimeEntry.start_time, TimeEntry.duration_seconds)
-            .all()
-        )
-        buckets = {}
-        for start_time, seconds in entries:
-            if not start_time:
-                continue
-            iso = start_time.isocalendar()
+        buckets: Dict[str, Decimal] = {}
+        for day, amount in billable_hours_amount([project.id], start, group_by="day").items():
+            iso = day.isocalendar()
             key = f"{iso[0]}-W{iso[1]:02d}"
-            buckets[key] = buckets.get(key, 0) + (seconds or 0)
-        rate = float(project.hourly_rate or 0)
-        return [{"week": week, "amount": round((secs / 3600) * rate, 2)} for week, secs in sorted(buckets.items())]
+            buckets[key] = buckets.get(key, Decimal("0")) + amount
+        return [{"week": week, "amount": float(round_money(amount))} for week, amount in sorted(buckets.items())]

@@ -25,6 +25,10 @@
                         <input type="number" step="0.01" min="0" id="default_hourly_rate" name="default_hourly_rate" value="{{ request.form.get('default_hourly_rate','') }}" placeholder="{{ _('e.g. 75.00') }}" class="form-input">
                         <p class="text-xs text-text-muted-light dark:text-text-muted-dark mt-1">{{ _('This rate will be automatically filled when creating projects for this client') }}</p>
                     </div>
+                    {% with selected = request.form.get('currency_code', ''), empty_label = _('Not set'),
+                            currency_help = _('Currency of the rate and of new projects. It cannot be changed once there are hours or documents.') %}
+                    {% include 'components/_currency_field.html' %}
+                    {% endwith %}
                 </div>
 
                 <div class="mt-2">

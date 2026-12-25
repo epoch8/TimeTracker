@@ -10,6 +10,8 @@ from typing import Any, Dict, List, Optional
 from app import db
 from app.models import Invoice, InvoiceItem, RecurringInvoice, Settings, TimeEntry
 from app.repositories.recurring_invoice_repository import RecurringInvoiceRepository
+from app.services.invoice_fx_service import InvoiceFx
+from app.services.invoice_time_service import InvoiceTimeService
 from app.utils.timezone import now_in_app_timezone
 
 logger = logging.getLogger(__name__)
@@ -49,6 +51,9 @@ class RecurringInvoiceService:
         Returns:
             Invoice instance if generated, None if should_generate_today() is False
             and force is False.
+
+        Raises:
+            FxRateMissing, CurrencyMissing: hours cannot be converted into its currency. Nothing was changed.
         """
         if not force and not recurring_invoice.should_generate_today():
             return None
@@ -59,6 +64,13 @@ class RecurringInvoiceService:
         scheduled = recurring_invoice.next_run_date
         issue_date = now_in_app_timezone().date()
         due_date = issue_date + timedelta(days=recurring_invoice.due_date_days)
+
+        # Exchange rates before anything is written: without one of them there is no invoice yet
+        entries = []
+        if recurring_invoice.auto_include_time_entries:
+            query = InvoiceTimeService().unbilled_query([recurring_invoice.project_id])
+            entries = query.order_by(TimeEntry.start_time.desc()).all()
+        fx = InvoiceFx.for_new(currency_code, issue_date, entries)
 
         invoice_number = Invoice.generate_invoice_number()
 
@@ -79,10 +91,11 @@ class RecurringInvoiceService:
             issue_date=issue_date,
         )
         invoice.recurring_invoice_id = recurring_invoice.id
+        invoice.fx_rates = fx.rates
         db.session.add(invoice)
 
-        if recurring_invoice.auto_include_time_entries:
-            self._add_time_entry_items(recurring_invoice, invoice)
+        if entries:
+            self._add_time_entry_items(recurring_invoice, invoice, entries, fx)
 
         invoice.calculate_totals()
 
@@ -93,27 +106,19 @@ class RecurringInvoiceService:
 
         return invoice
 
-    def _add_time_entry_items(self, recurring_invoice, invoice):
+    def _add_time_entry_items(self, recurring_invoice, invoice, entries, fx):
         """Add invoice items from unbilled time entries for the recurring invoice's project."""
-        from app.services.invoice_time_service import InvoiceTimeService
-
         time_links = InvoiceTimeService()
-        unbilled_entries = (
-            time_links.unbilled_query([recurring_invoice.project_id]).order_by(TimeEntry.start_time.desc()).all()
-        )
-
-        if not unbilled_entries:
-            return
-
         # A recurring invoice has no layout of its own: lines follow the global grouping setting, and
         # the generated invoice does not change the project's default
         lines = time_links.add_entries(
             invoice,
-            unbilled_entries,
+            entries,
             time_links.settings_layout(),
             created_by=recurring_invoice.created_by,
             project=recurring_invoice.project,
             remember=False,
+            fx=fx,
         )
         for message in lines.warnings:
             logger.warning("Recurring invoice %s: %s", recurring_invoice.id, message)

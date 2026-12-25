@@ -8,11 +8,19 @@ import io
 from flask import Blueprint, Response, current_app, g, jsonify, request, send_file
 
 from app import db
-from app.routes.api_v1_common import _parse_date
+from app.routes.api_v1_common import CONVERSION_ERRORS, _parse_date
 from app.utils.api_auth import require_api_token
 from app.utils.api_responses import error_response, validation_error_response
 
 api_v1_invoices_bp = Blueprint("api_v1_invoices", __name__, url_prefix="/api/v1")
+
+# Of an update; any other refusal is 400
+ERROR_STATUS_CODES = {
+    "invoice_issued": 409,
+    "invoice_has_payments": 409,
+    **dict.fromkeys(CONVERSION_ERRORS, 409),
+    "database_error": 500,
+}
 
 
 def _issue_before_send_api(invoice):
@@ -195,17 +203,17 @@ def update_invoice(invoice_id):
     invoice_service = InvoiceService()
     result = invoice_service.update_invoice(invoice_id=invoice.id, user_id=g.api_user.id, **update_kwargs)
     if not result.get("success"):
-        return error_response(result.get("message", "Could not update invoice"), status_code=400)
+        return error_response(
+            result.get("message", "Could not update invoice"),
+            error_code=result.get("error"),
+            status_code=ERROR_STATUS_CODES.get(result.get("error"), 400),
+            details=result.get("details"),
+        )
     direct_dirty = False
     if "buyer_reference" in data:
         result["invoice"].buyer_reference = data["buyer_reference"]
         direct_dirty = True
-    if "issue_date" in data:
-        parsed_issue = _parse_date(data["issue_date"])
-        if parsed_issue:
-            result["invoice"].issue_date = parsed_issue
-            direct_dirty = True
-    if "tax_rate" in update_kwargs:
+    if "tax_rate" in update_kwargs and result["invoice"].status == "draft":
         result["invoice"].calculate_totals()
         direct_dirty = True
     if direct_dirty:
@@ -292,11 +300,12 @@ def create_invoice_from_time_entries():
         line_template=line_template,
     )
     if not result.get("success"):
-        status = 409 if result.get("error") == "already_invoiced" else 400
+        status = 409 if result.get("error") in ("already_invoiced", *CONVERSION_ERRORS) else 400
         return error_response(
             result.get("message", "Could not create invoice"),
             status_code=status,
             error_code=result.get("error") if status == 409 else None,
+            details=result.get("details"),
         )
     detail = _invoice_service().get_invoice_detail(
         result["invoice"].id, user_id=g.api_user.id, is_admin=g.api_user.is_admin
@@ -341,12 +350,13 @@ def generate_invoice_from_time(invoice_id):
         status = 403 if result.get("error") == "forbidden" else 400
         if result.get("error") == "not_found":
             status = 404
-        if result.get("error") in ("invalid_status", "already_invoiced"):
+        if result.get("error") in ("invalid_status", "already_invoiced", *CONVERSION_ERRORS):
             status = 409
         return error_response(
             result.get("message", "Could not generate items"),
             status_code=status,
             error_code=result.get("error") if status == 409 else None,
+            details=result.get("details"),
         )
     detail = _invoice_service().get_invoice_detail(invoice_id, user_id=g.api_user.id, is_admin=g.api_user.is_admin)
     return jsonify(

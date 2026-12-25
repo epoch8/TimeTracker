@@ -1,5 +1,6 @@
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
+from typing import Any, Dict, Iterable, Optional
 
 from app import db
 from app.models.cost_category import ExpenseCategoryLinkMixin
@@ -160,9 +161,21 @@ class ProjectCost(ExpenseCategoryLinkMixin, db.Model):
     @classmethod
     def get_billable_totals_by_currency(cls, project_id, start_date=None, end_date=None):
         """Billable costs of a project as ``{currency code: Decimal}``; currencies are never added together."""
-        query = db.session.query(cls.currency_code, db.func.sum(cls.amount)).filter(
-            cls.project_id == project_id, cls.billable == True
-        )
+        return cls.get_totals_by_currency(project_id, start_date, end_date, billable_only=True)
+
+    @classmethod
+    def get_totals_by_currency(
+        cls,
+        project_id: int,
+        start_date: Optional[date] = None,
+        end_date: Optional[date] = None,
+        billable_only: bool = False,
+    ) -> Dict[str, Decimal]:
+        """Costs of a project as ``{currency code: Decimal}``; currencies are never added together."""
+        query = db.session.query(cls.currency_code, db.func.sum(cls.amount)).filter(cls.project_id == project_id)
+
+        if billable_only:
+            query = query.filter(cls.billable == True)
 
         if start_date:
             query = query.filter(cls.cost_date >= start_date)
@@ -176,6 +189,22 @@ class ProjectCost(ExpenseCategoryLinkMixin, db.Model):
             totals[code] = totals.get(code, Decimal("0")) + Decimal(str(amount or 0))
         return totals
 
+    @staticmethod
+    def add_up(costs: Iterable["ProjectCost"], currency_code: Optional[str] = None) -> Dict[str, Any]:
+        """Totals of costs already loaded: ``total``, ``billable`` and ``not_counted``, ``{currency code: Decimal}``.
+
+        With a currency only the costs in it are added up; the others are in ``not_counted``.
+        """
+        totals = {"total": Decimal("0"), "billable": Decimal("0"), "not_counted": {}}
+        for cost in costs:
+            code = (cost.currency_code or "").strip().upper()
+            if currency_code in (None, code):
+                totals["total"] += cost.amount
+                totals["billable"] += cost.amount if cost.billable else 0
+            else:
+                totals["not_counted"][code] = totals["not_counted"].get(code, Decimal("0")) + cost.amount
+        return totals
+
     @classmethod
     def get_uninvoiced_costs(cls, project_id):
         """Get all billable costs that haven't been invoiced yet"""
@@ -186,8 +215,8 @@ class ProjectCost(ExpenseCategoryLinkMixin, db.Model):
         )
 
     @classmethod
-    def get_costs_by_category(cls, project_id, start_date=None, end_date=None):
-        """Get costs grouped by category.
+    def get_costs_by_category(cls, project_id, start_date=None, end_date=None, currency_code=None):
+        """Get costs grouped by category, those in one currency when it is given.
 
         Costs linked to an ExpenseCategory are grouped by that category; costs without a link
         fall back to the legacy string (case-insensitive).
@@ -211,6 +240,9 @@ class ProjectCost(ExpenseCategoryLinkMixin, db.Model):
 
         if end_date:
             query = query.filter(cls.cost_date <= end_date)
+
+        if currency_code:
+            query = query.filter(db.func.upper(cls.currency_code) == currency_code)
 
         results = query.group_by(cls.category_id, ExpenseCategory.name, cls.category).all()
 

@@ -15,6 +15,7 @@ from app.services.shared_report_service import SharedReportService
 from app.services.unpaid_hours_service import UnpaidHoursService
 from app.utils.db import safe_commit
 from app.utils.error_handling import DEFAULT_CLIENT_ERROR, client_error_payload, client_error_response
+from app.utils.invoice_currency import currency_totals_json, sum_by_currency
 from app.utils.module_helpers import module_enabled
 from app.utils.support_report_generation import record_report_generation_for_current_user
 
@@ -272,6 +273,12 @@ def get_report_data(view_id):
     report_data = generate_report_data(config, current_user.id)
 
     return jsonify(report_data)
+
+
+def _total_amount(rows):
+    """``total_amount`` of invoices or expenses for a report summary: None in several currencies, see by_currency"""
+    amounts = {"total_amount": lambda row: row.total_amount}
+    return currency_totals_json(sum_by_currency(rows, amounts), amounts)
 
 
 def generate_report_data(config, user_id=None):
@@ -573,7 +580,7 @@ def generate_report_data(config, user_id=None):
             "data": data_list,
             "summary": {
                 "total_expenses": len(expenses),
-                "total_amount": round(sum(float(e.total_amount) for e in expenses), 2),
+                **_total_amount(expenses),
             },
         }
 
@@ -639,7 +646,8 @@ def generate_report_data(config, user_id=None):
             "data": data_list,
             "summary": {
                 "total_invoices": len(invoices),
-                "total_amount": round(sum(float(inv.total_amount) for inv in invoices), 2),
+                # Cancelled invoices are listed but not added up, as on the invoice list
+                **_total_amount([inv for inv in invoices if inv.status != "cancelled"]),
             },
         }
 

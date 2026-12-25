@@ -470,6 +470,8 @@ class FilterManager {
         for (const [key, value] of formData.entries()) {
             if (value && value !== 'all' && value !== '') {
                 const input = this.form.querySelector(`[name="${key}"]`);
+                // Kept together with the filters but not one of them, e.g. the currency of the totals
+                if (input?.hasAttribute('data-not-a-filter')) continue;
                 const label = input?.labels?.[0]?.textContent || key;
                 this.activeFilters.set(key, { label, value });
             }

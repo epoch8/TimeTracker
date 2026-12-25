@@ -74,6 +74,8 @@
             {% endif %}
             {% if report_data.summary.get('total_amount') is not none %}
             <p><strong>Total Amount:</strong> {{ "%.2f"|format(report_data.summary.get('total_amount', 0)) }}</p>
+            {% elif report_data.summary.by_currency %}
+            <p><strong>Total Amount:</strong> {% for code, row in report_data.summary.by_currency.items() %}{{ code }} {{ "%.2f"|format(row.total_amount) }}{{ ", " if not loop.last }}{% endfor %}</p>
             {% endif %}
             {% if report_data.summary.get('invoice_count') is not none %}
             <p><strong>Invoice Count:</strong> {{ report_data.summary.get('invoice_count', 0) }}</p>

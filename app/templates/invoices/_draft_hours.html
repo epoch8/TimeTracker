@@ -68,7 +68,7 @@
                 <input type="text" inputmode="decimal" name="quantity" required class="form-input w-full text-right">
             </label>
             <label class="col-span-4 md:col-span-2 text-sm">{{ _('Rate') }}
-                <input type="text" inputmode="decimal" name="unit_price" value="{{ money(default_hours_rate) }}" class="form-input w-full text-right">
+                <input type="text" inputmode="decimal" name="unit_price" value="{{ '' if default_hours_rate is none else money(default_hours_rate) }}" class="form-input w-full text-right">
             </label>
             <div class="col-span-4 md:col-span-2 flex items-end">
                 <button type="submit" class="btn btn-primary w-full">{{ _('Add line') }}</button>

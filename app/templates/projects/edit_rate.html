@@ -40,7 +40,7 @@
                         </div>
 
                         <div class="mb-4">
-                            <label for="hourly_rate" class="form-label">{{ _('Hourly Rate') }} <span class="text-danger">*</span></label>
+                            <label for="hourly_rate" class="form-label">{{ _('Hourly Rate') }}{% if project.effective_currency %} ({{ project.effective_currency }}){% endif %} <span class="text-danger">*</span></label>
                             <input type="number" class="form-input" id="hourly_rate" name="hourly_rate" step="0.01" min="0" required
                                    value="{{ '%.2f'|format(override.hourly_rate) }}">
                         </div>

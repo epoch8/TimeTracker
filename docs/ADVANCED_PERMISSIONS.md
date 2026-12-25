@@ -257,6 +257,21 @@ Current implementation uses a shared quote-access helper so quote list/detail sc
 
 Validation reference: behavior is covered by quote web/API regression tests in `tests/test_routes/test_quotes_web.py` and `tests/test_routes/test_api_v1_quotes_refactored.py`.
 
+#### Budgets and amounts on projects with personal rates
+
+An amount divided by its hours is a rate. Once somebody has a rate of their own on a project (the project's Rates page), its budget and the amounts for its hours in reports are therefore shown only to admins and to users who can open the project. There is no separate permission for this; it follows from project access (`view_all_projects`, `view_own_projects`, assigned clients).
+
+Others who logged time on the project:
+
+- do not see its budget page, or its data, totals and alerts in `/api/budget/*` and `/api/v1/budget-alerts`;
+- see its hours in the project report, the unpaid hours report and their Excel exports, with the rate and the amount empty and left out of the totals;
+- see the potential revenue in Analytics and the estimated value on the main dashboard without the amounts of the project, and no average rate in Analytics;
+- do not see the estimated cost on the client's edit page;
+- find no rate and no amount in the rows of the payroll export that contain hours of the project;
+- find no rate and no budget of the project in the export of their own data, and the AI helper is not given its budget.
+
+Projects without personal rates are not affected. In code, use `projects_with_hidden_rates` and `user_can_see_personal_rates` from `app/utils/scope_filter.py` wherever an amount for hours is shown.
+
 #### Using Permission Decorators
 
 Protect routes with permission decorators:

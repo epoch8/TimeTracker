@@ -1,7 +1,10 @@
 {% extends "base.html" %}
 {% from "components/client_select.html" import client_select %}
+{% from "components/cards.html" import currency_amounts %}
 
 {% block content %}
+{# Amounts have the code of their currency when there are several, or when it is not the one of the settings #}
+{% set name_currency = summary.by_currency|length > 1 or (summary.by_currency|first or currency) != currency %}
 <div class="flex justify-between items-center mb-6">
     <h1 class="text-2xl font-bold">{{ _('Unpaid Hours Report') }}</h1>
 </div>
@@ -47,13 +50,14 @@
         </div>
         <div class="bg-green-50 dark:bg-green-900/20 p-4 rounded-lg">
             <div class="text-sm text-gray-600 dark:text-gray-400">{{ _('Estimated Amount') }}</div>
-            <div id="summaryEstimatedAmount" class="text-2xl font-bold text-green-600 dark:text-green-400">{{ "%.2f"|format(summary.total_estimated_amount) }}</div>
+            <div id="summaryEstimatedAmount" class="text-2xl font-bold text-green-600 dark:text-green-400">{% if name_currency and summary.by_currency|length == 1 %}{{ summary.by_currency|first }} {% endif %}{{ currency_amounts(summary.by_currency, 'total_estimated_amount') if summary.by_currency or summary.total_estimated_amount is not none else "-" }}</div>
         </div>
         <div class="bg-purple-50 dark:bg-purple-900/20 p-4 rounded-lg">
             <div class="text-sm text-gray-600 dark:text-gray-400">{{ _('Clients with Unpaid Hours') }}</div>
             <div id="summaryClientsCount" class="text-2xl font-bold text-purple-600 dark:text-purple-400">{{ summary.clients_count }}</div>
         </div>
     </div>
+    <p id="amountsHiddenNote" class="{% if not summary.amounts_hidden %}hidden {% endif %}mt-4 text-sm text-text-muted-light dark:text-text-muted-dark">{{ _('Some amounts are not shown: you do not have access to the rates of those projects.') }}</p>
 </div>
 
 <!-- Client Data Table -->
@@ -92,7 +96,7 @@
                             <span class="font-semibold">{{ "%.2f"|format(data.total_hours) }}</span> {{ _('hours') }}
                         </td>
                         <td class="p-3" data-label="{{ _('Estimated Amount') }}">
-                            <span class="font-semibold text-green-600 dark:text-green-400">{{ "%.2f"|format(data.estimated_amount) }}</span>
+                            <span class="font-semibold text-green-600 dark:text-green-400">{% if name_currency and data.by_currency|length == 1 %}{{ data.by_currency|first }} {% endif %}{{ currency_amounts(data.by_currency, 'estimated_amount') if data.by_currency or data.estimated_amount is not none else "-" }}</span>
                         </td>
                         <td class="p-3" data-label="{{ _('Projects') }}"
                             <div class="space-y-1">
@@ -100,8 +104,8 @@
                                 <div class="text-sm">
                                     <span class="font-medium">{{ project.project.name }}</span>
                                     <span class="text-gray-600 dark:text-gray-400">: {{ "%.2f"|format(project.hours) }}h</span>
-                                    {% if project.rate > 0 %}
-                                    <span class="text-gray-500 dark:text-gray-500">@ {{ "%.2f"|format(project.rate) }}/h</span>
+                                    {% if project.rate %}
+                                    <span class="text-gray-500 dark:text-gray-500">@ {% if name_currency %}{{ project.currency }} {% endif %}{{ "%.2f"|format(project.rate) }}/h</span>
                                     {% endif %}
                                 </div>
                                 {% endfor %}
@@ -198,8 +202,9 @@ document.addEventListener('DOMContentLoaded', function() {
         })
         .then(response => response.json())
         .then(data => {
-            updateSummary(data.summary);
-            updateClientTable(data.client_data);
+            const nameCurrency = Object.keys(data.summary.by_currency).some((code, index) => index > 0 || code !== defaultCurrency);
+            updateSummary(data.summary, nameCurrency);
+            updateClientTable(data.client_data, nameCurrency);
             loadingIndicator.classList.add('hidden');
             clientDataContainer.style.opacity = '1';
         })
@@ -211,13 +216,26 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
 
-    function updateSummary(summary) {
-        document.getElementById('summaryTotalHours').textContent = summary.total_unpaid_hours.toFixed(2);
-        document.getElementById('summaryEstimatedAmount').textContent = summary.total_estimated_amount.toFixed(2);
-        document.getElementById('summaryClientsCount').textContent = summary.clients_count;
+    // HTML like currency_amounts: one line for each of several currencies, '-' when the user may not see the amount.
+    // withCode: name a single currency too: there are others in the report, or the settings have another one
+    const defaultCurrency = {{ currency|tojson }};
+    function formatAmounts(row, name, withCode = false) {
+        const amounts = Object.entries(row.by_currency);
+        if (amounts.length > 1) {
+            return amounts.map(([code, sums]) => `<span class="block text-lg">${escapeHtml(code)} ${sums[name].toFixed(2)}</span>`).join('');
+        }
+        const code = withCode && amounts.length ? `${escapeHtml(amounts[0][0])} ` : '';
+        return row[name] === null ? '-' : code + row[name].toFixed(2);
     }
 
-    function updateClientTable(clientData) {
+    function updateSummary(summary, nameCurrency) {
+        document.getElementById('summaryTotalHours').textContent = summary.total_unpaid_hours.toFixed(2);
+        document.getElementById('summaryEstimatedAmount').innerHTML = formatAmounts(summary, 'total_estimated_amount', nameCurrency);
+        document.getElementById('summaryClientsCount').textContent = summary.clients_count;
+        document.getElementById('amountsHiddenNote').classList.toggle('hidden', !summary.amounts_hidden);
+    }
+
+    function updateClientTable(clientData, nameCurrency) {
         const tbody = document.getElementById('clientTableBody');
         if (!tbody) return;
 
@@ -239,7 +257,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 `<div class="text-sm">
                     <span class="font-medium">${escapeHtml(proj.project_name)}</span>
                     <span class="text-gray-600 dark:text-gray-400">: ${proj.hours.toFixed(2)}h</span>
-                    ${proj.rate > 0 ? `<span class="text-gray-500 dark:text-gray-500">@ ${proj.rate.toFixed(2)}/h</span>` : ''}
+                    ${proj.rate ? `<span class="text-gray-500 dark:text-gray-500">@ ${nameCurrency ? escapeHtml(proj.currency) + ' ' : ''}${proj.rate.toFixed(2)}/h</span>` : ''}
                 </div>`
             ).join('');
 
@@ -256,7 +274,7 @@ document.addEventListener('DOMContentLoaded', function() {
                         <span class="font-semibold">${data.total_hours.toFixed(2)}</span> hours
                     </td>
                     <td class="p-3">
-                        <span class="font-semibold text-green-600 dark:text-green-400">${data.estimated_amount.toFixed(2)}</span>
+                        <span class="font-semibold text-green-600 dark:text-green-400">${formatAmounts(data, 'estimated_amount', nameCurrency)}</span>
                     </td>
                     <td class="p-3">
                         <div class="space-y-1">${projectsHtml}</div>

@@ -1,6 +1,10 @@
+from datetime import date
 from decimal import Decimal
+from typing import Any, List
 
 from app import db
+from app.constants import SETTLED_PAYMENT_STATUSES
+from app.utils.invoice_currency import PrintedRate, billed_expenses, line_amount
 from app.utils.invoice_numbering import allocate_next_invoice_number, default_issue_date
 from app.utils.timezone import utc_now_naive
 
@@ -40,6 +44,9 @@ class Invoice(db.Model):
     tax_amount = db.Column(db.Numeric(10, 2), nullable=False, default=0)
     total_amount = db.Column(db.Numeric(10, 2), nullable=False, default=0)
     currency_code = db.Column(db.String(3), nullable=False, default="EUR")
+    # Exchange rates into the invoice's currency: {code: {"rate", "text", "on", "set"}}, see
+    # app/services/invoice_fx_service.py. Empty: nothing is converted; {}: converted, no rate needed so far
+    fx_rates = db.Column(db.JSON(none_as_null=True), nullable=True)
     template_id = db.Column(db.Integer, db.ForeignKey("invoice_templates.id"), nullable=True, index=True)
     # Template the PDF prints with, fixed when the invoice leaves draft (app/utils/invoice_templates.py).
     # Empty: chosen at print time (legal entity, then Settings).
@@ -223,7 +230,8 @@ class Invoice(db.Model):
     @property
     def is_overdue(self):
         """Check if invoice is overdue"""
-        return self.status in ["sent", "issued", "overdue"] and utc_now_naive().date() > self.due_date
+        is_open = self.status in ["sent", "issued", "overdue"] and not self.is_settled
+        return is_open and utc_now_naive().date() > self.due_date
 
     @property
     def days_overdue(self):
@@ -243,11 +251,30 @@ class Invoice(db.Model):
         return self.payment_status == "partially_paid"
 
     @property
-    def outstanding_amount(self):
-        """Calculate outstanding amount including any accrued late fees."""
-        credits_total = sum((c.amount for c in self.credits), Decimal("0")) if self.credits else Decimal("0")
+    def is_settled(self) -> bool:
+        """Nothing is left to pay: paid in full or overpaid."""
+        return self.payment_status in SETTLED_PAYMENT_STATUSES
+
+    @property
+    def issued_credits_total(self) -> Decimal:
+        """Sum of the credit notes given to the client; drafts do not count."""
+        return sum((c.amount for c in self.credits if c.is_issued), Decimal("0"))
+
+    @property
+    def amount_to_settle(self) -> Decimal:
+        """How much money makes the invoice paid: its total less issued credit notes.
+
+        Late fees are not required, but credit notes pay them off first.
+        """
+        total = self.total_amount or Decimal("0")
         late_fee = Decimal(str(self.late_fee_amount or 0))
-        return self.total_amount + late_fee - (self.amount_paid or 0) - credits_total
+        return max(Decimal("0"), min(total, total + late_fee - self.issued_credits_total))
+
+    @property
+    def outstanding_amount(self) -> Decimal:
+        """What is still owed, with late fees and less issued credit notes. Below zero: overpaid."""
+        late_fee = Decimal(str(self.late_fee_amount or 0))
+        return self.total_amount + late_fee - (self.amount_paid or 0) - self.issued_credits_total
 
     @property
     def payment_percentage(self):
@@ -264,16 +291,17 @@ class Invoice(db.Model):
         return self.payments.order_by(Payment.payment_date.desc(), Payment.created_at.desc()).all()
 
     def update_payment_status(self):
-        """Update payment status based on amount paid"""
-        if not self.amount_paid or self.amount_paid == 0:
-            self.payment_status = "unpaid"
-        elif self.amount_paid >= self.total_amount:
-            if self.amount_paid > self.total_amount:
-                self.payment_status = "overpaid"
-            else:
-                self.payment_status = "fully_paid"
-        else:
+        """Update payment status from the amount paid and the issued credit notes, see ``amount_to_settle``."""
+        paid = self.amount_paid or Decimal("0")
+        to_settle = self.amount_to_settle
+        if paid > to_settle:
+            self.payment_status = "overpaid"
+        elif paid == to_settle and (paid or self.issued_credits_total):
+            self.payment_status = "fully_paid"
+        elif paid:
             self.payment_status = "partially_paid"
+        else:
+            self.payment_status = "unpaid"
 
     def record_payment(
         self, amount, payment_date=None, payment_method=None, payment_reference=None, payment_notes=None
@@ -368,6 +396,18 @@ class Invoice(db.Model):
         for consumption in consumptions:
             db.session.delete(consumption)
 
+    def billed_expenses(self) -> List[Any]:
+        """The invoice's expenses with their amounts in its currency; the expenses themselves keep their own."""
+        return billed_expenses(self)
+
+    @property
+    def rate_lines(self) -> List[PrintedRate]:
+        """The exchange rates of what it bills now, as it prints them under the total."""
+        from app.services.invoice_fx_service import used_rates
+
+        rates = sorted(used_rates(self).items())
+        return [PrintedRate(rate["text"], rate["on"] and date.fromisoformat(rate["on"])) for _code, rate in rates]
+
     def calculate_totals(self):
         """Calculate invoice totals from items, extra goods, and expenses.
 
@@ -390,7 +430,9 @@ class Invoice(db.Model):
 
         try:
             for item in self.items:
-                lnet = item.line_net
+                lnet = line_amount(item, self.fx_rates)
+                if self.fx_rates is not None and item.total_amount != lnet:
+                    item.total_amount = lnet
                 items_net += lnet
                 rate = item.effective_tax_rate(self)
                 cat = (item.vat_category or inv_vat_cat).upper()
@@ -403,13 +445,10 @@ class Invoice(db.Model):
 
         # --- Goods & expenses use invoice-level tax ---
         goods_total = Decimal("0")
-        expenses_total = Decimal("0")
+        # Not guarded: an expense that cannot be converted must not turn into 0
+        expenses_total = sum(expense.total_amount for expense in self.billed_expenses())
         try:
             goods_total = sum(good.total_amount for good in self.extra_goods)
-        except Exception:
-            pass
-        try:
-            expenses_total = sum(expense.total_amount for expense in self.expenses)
         except Exception:
             pass
 
@@ -459,7 +498,7 @@ class Invoice(db.Model):
 
         try:
             for item in self.items:
-                lnet = item.line_net
+                lnet = line_amount(item, self.fx_rates)
                 rate = item.effective_tax_rate(self)
                 cat = (item.vat_category or inv_vat_cat).upper()
                 key = (cat, rate)
@@ -471,10 +510,7 @@ class Invoice(db.Model):
             goods_total = sum(good.total_amount for good in self.extra_goods)
         except Exception:
             goods_total = Decimal("0")
-        try:
-            expenses_total = sum(expense.total_amount for expense in self.expenses)
-        except Exception:
-            expenses_total = Decimal("0")
+        expenses_total = sum(expense.total_amount for expense in self.billed_expenses())
 
         inv_other = goods_total + expenses_total
         if inv_other:
@@ -571,6 +607,7 @@ class Invoice(db.Model):
             "tax_amount": float(self.tax_amount),
             "total_amount": float(self.total_amount),
             "currency_code": self.currency_code,
+            "fx_rates": self.fx_rates,
             "discount_percent": float(self.discount_percent) if self.discount_percent else 0,
             "discount_amount": float(self.discount_amount) if self.discount_amount else 0,
             "vat_category": getattr(self, "vat_category", None),

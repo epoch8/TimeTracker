@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import Integer, and_, case, func
-from sqlalchemy.orm import aliased
 
 from app import db
 from app.config import Config
-from app.models import Client, Project, TimeEntry
+from app.models import TimeEntry
 from app.models.time_entry import local_now
+from app.repositories import TimeEntryRepository
 from app.utils.cache_redis import cache_key, get_cache, set_cache
+from app.utils.hour_rates import HoursOfDay, amounts_json, hours_by_currency
 from app.utils.overtime import get_week_start_for_date
+from app.utils.scope_filter import projects_with_hidden_rates
 
 _CACHE_PREFIX = "value_dashboard"
 _CACHE_TTL_SEC = 600
@@ -88,10 +91,11 @@ class StatsService:
 
         most_productive_day = cls._most_productive_day_english(base_filter)
         last_7_days = cls._last_7_days_hours(base_filter, range_start_dt, end_exclusive, range_start_date, today)
-        estimated_value_tracked = cls._estimated_value_tracked(base_filter)
 
         settings = Settings.get_settings()
         currency = (getattr(settings, "currency", None) or Config.CURRENCY or "EUR").strip()[:3] or "EUR"
+        value = cls._estimated_value_tracked(user, base_filter, currency)
+        codes = list(value["by_currency"])
 
         payload: Dict[str, Any] = {
             "total_hours": total_hours,
@@ -102,10 +106,9 @@ class StatsService:
             "this_week_hours": this_week_hours,
             "this_month_hours": this_month_hours,
             "last_7_days": last_7_days,
-            "estimated_value_tracked": (
-                round(estimated_value_tracked, 2) if estimated_value_tracked and estimated_value_tracked > 0 else None
-            ),
-            "estimated_value_currency": currency,
+            **value,
+            "estimated_value_tracked": value["estimated_value_tracked"] or None,
+            "estimated_value_currency": codes[0] if len(codes) == 1 else currency,
         }
         return payload
 
@@ -191,24 +194,18 @@ class StatsService:
         return out
 
     @classmethod
-    def _estimated_value_tracked(cls, base_filter) -> float:
-        """Sum (hours * effective rate) using project rate, else client defaults."""
-        ClientDirect = aliased(Client)
-        ClientProj = aliased(Client)
-        hours = func.coalesce(TimeEntry.duration_seconds, 0) / 3600.0
-        rate = func.coalesce(Project.hourly_rate, ClientDirect.default_hourly_rate, ClientProj.default_hourly_rate, 0)
+    def _estimated_value_tracked(cls, user, base_filter, currency: str) -> Dict[str, Any]:
+        """What all hours of the person are worth at the rates of an invoice, without projects with hidden rates.
 
-        total = (
-            db.session.query(func.coalesce(func.sum(hours * rate), 0))
-            .select_from(TimeEntry)
-            .outerjoin(Project, Project.id == TimeEntry.project_id)
-            .outerjoin(ClientDirect, ClientDirect.id == TimeEntry.client_id)
-            .outerjoin(ClientProj, ClientProj.id == Project.client_id)
-            .filter(base_filter)
-            .scalar()
-        )
-
-        return float(total or 0)
+        One number, or None with several currencies, and ``by_currency``; ``currency`` is the one of rates without any.
+        """
+        project_ids = {row.project_id for row in db.session.query(TimeEntry.project_id).filter(base_filter).distinct()}
+        hidden = projects_with_hidden_rates(user, project_ids)
+        rows = hours_by_currency(project_ids - hidden - {None}, currency, user_id=user.id, billable_only=False)
+        for rate, code, hundredths in TimeEntryRepository().get_hours_without_project(user.id):
+            hours = Decimal(hundredths) / 100
+            rows.append(HoursOfDay(hours=hours, amount=hours * rate, currency_code=code or currency))
+        return {**amounts_json(rows, "estimated_value_tracked", hidden), "amounts_hidden": bool(hidden)}
 
 
 # Expose for tests (bypass cache)

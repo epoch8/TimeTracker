@@ -24,7 +24,7 @@
                     <td class="p-1">{{ e.title }}{% if e.project %} <span class="text-text-muted-light dark:text-text-muted-dark">· {{ e.project }}</span>{% endif %}</td>
                     <td class="p-1">{{ e.category }}</td>
                     <td class="p-1">{{ e.person }}</td>
-                    <td class="p-1 text-right whitespace-nowrap">{{ "%.2f"|format(e.amount) }} {{ e.currency }}{% if e.other_currency %}{{ other_currency(e.currency, currency) }}{% endif %}</td>
+                    <td class="p-1 text-right whitespace-nowrap">{{ "%.2f"|format(e.amount) }} {{ e.currency }}{% if e.other_currency and e.billed.currency == currency %}{{ other_currency(e.currency, currency, e.billed.amount if summary.rates is not none else none) }}{% endif %}</td>
                     <td class="p-1">
                         {{ status_badges(e.statuses) }}
                         {% if 'pending' in e.statuses and can_approve %}<button type="button" class="ml-1 text-xs font-medium underline" data-approve-expense="{{ e.id }}">{{ _('Approve') }}</button>{% endif %}
@@ -34,7 +34,7 @@
             </tbody>
         </table>
     </div>
-    <p class="text-sm text-right mt-2">{{ _('Ticked expenses') }} <strong class="tabular-nums" data-expenses-total>{{ "%.2f"|format(summary.expenses_total) }} {{ currency }}</strong></p>
+    <p class="text-sm text-right mt-2">{{ _('Ticked expenses') }} <strong class="tabular-nums" data-expenses-total>{% if summary.problem %}–{% else %}{{ "%.2f"|format(summary.expenses_total) }} {{ currency }}{% endif %}</strong></p>
     {% else %}
     <p class="text-sm text-text-muted-light dark:text-text-muted-dark">{{ _('No unbilled expenses on the selected projects in this period.') }}</p>
     {% endif %}

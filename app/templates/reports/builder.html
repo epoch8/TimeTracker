@@ -637,7 +637,10 @@ function renderPreview(reportData) {
         html += '<div class="mb-6 p-4 bg-blue-50 dark:bg-blue-900/20 rounded-lg">';
         html += '<h4 class="font-semibold mb-2">{{ _("Summary") }}</h4>';
         html += '<div class="grid grid-cols-2 md:grid-cols-4 gap-4">';
-        for (const [key, value] of Object.entries(summary)) {
+        for (let [key, value] of Object.entries(summary)) {
+            if (key === 'by_currency') continue;
+            // An amount in several currencies has no single number
+            if (key === 'total_amount' && value === null) value = Object.entries(summary.by_currency).map(([code, row]) => `${code.replace(/\W/g, '')} ${row[key].toFixed(2)}`).join(', ');
             html += `<div><span class="text-sm text-text-muted-light dark:text-text-muted-dark">${key.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase())}:</span> <span class="font-semibold">${value}</span></div>`;
         }
         html += '</div></div>';

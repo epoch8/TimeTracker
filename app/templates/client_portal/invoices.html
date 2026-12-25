@@ -112,7 +112,7 @@
                     </td>
                     <td class="py-4 px-6">
                         <span class="inline-flex items-center px-3 py-1.5 text-xs font-semibold rounded-full
-                            {% if invoice.payment_status == 'fully_paid' %}
+                            {% if invoice.is_settled %}
                             bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400
                             {% elif invoice.is_overdue %}
                             bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400
@@ -122,7 +122,7 @@
                             bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300
                             {% endif %}">
                             <i class="fas
-                                {% if invoice.payment_status == 'fully_paid' %}fa-check-circle
+                                {% if invoice.is_settled %}fa-check-circle
                                 {% elif invoice.is_overdue %}fa-exclamation-triangle
                                 {% elif invoice.payment_status == 'partially_paid' %}fa-clock
                                 {% else %}fa-file-invoice{% endif %} mr-1.5"></i>

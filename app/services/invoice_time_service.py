@@ -10,12 +10,13 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 from sqlalchemy import and_, exists, or_
 
 from app import db
 from app.models import Invoice, InvoiceItem, InvoiceTimeLink, TimeEntry
+from app.utils.invoice_currency import amount_if_known
 from app.utils.invoice_time_entry_items import (
     LAYOUT_DETAILED,
     LAYOUT_NONE,
@@ -31,6 +32,9 @@ from app.utils.invoice_time_entry_items import (
     round_quantity,
     template_problem,
 )
+
+if TYPE_CHECKING:
+    from app.services.invoice_fx_service import InvoiceFx
 
 UNBILLED = "unbilled"
 ON_DRAFT = "on_draft"
@@ -811,6 +815,7 @@ class InvoiceTimeService:
         project=None,
         remember: bool = True,
         fallback_layout: Optional[str] = None,
+        fx: Optional[InvoiceFx] = None,
     ) -> TimeEntryLines:
         """Build lines for time entries on a draft invoice and link the entries to them.
 
@@ -818,9 +823,12 @@ class InvoiceTimeService:
         after prepaid hours, ``BillableTimeEntry``); each link gets those hours unless
         ``hours_by_entry`` says otherwise. Layout and template come from ``resolve_layout``. New lines
         go after the invoice's other lines. The layout and template are stored on the invoice and,
-        with ``remember``, on the project as the default for its next invoice. Returns the lines
+        with ``remember``, on the project as the default for its next invoice. Rates in another currency
+        are converted at the exchange rates in ``fx``, else those of the draft. Returns the lines
         (with warnings for hours that had no rate). The caller commits.
         """
+        from app.services.invoice_fx_service import InvoiceFx
+
         self._require_draft(invoice)
         entries = list(entries or [])
         project = project if project is not None else invoice.project
@@ -828,6 +836,7 @@ class InvoiceTimeService:
         if invoice.id is None:
             db.session.flush()
 
+        fx = fx or InvoiceFx.for_draft(invoice, entries)
         lines = build_time_entry_lines(
             invoice.id,
             entries,
@@ -835,7 +844,9 @@ class InvoiceTimeService:
             template=template,
             project_name=project.name if project is not None else None,
             currency=invoice.currency_code,
+            rate_resolver=fx.entry_rates(entries),
         )
+        fx.check_amounts(lines.items)
         position = self._next_position(invoice)
         for offset, item in enumerate(lines.items):
             item.position = position + offset
@@ -882,6 +893,8 @@ class InvoiceTimeService:
         place; the new lines take the place of the first rebuilt line. Without ``layout`` the
         invoice's own layout is kept. The caller commits.
         """
+        from app.services.invoice_fx_service import InvoiceFx
+
         self._require_draft(invoice)
         project = invoice.project
         layout = normalize_layout(layout) or normalize_layout(invoice.hours_layout)
@@ -898,6 +911,7 @@ class InvoiceTimeService:
             for entry, hours in self._line_entries(item):
                 billable.append(BillableTimeEntry(entry=entry, billable_hours=hours))
 
+        rate_resolver = InvoiceFx.for_draft(invoice, billable).entry_rates(billable)
         hours = self.detach_lines(invoice, rebuilt)
         lines = build_time_entry_lines(
             invoice.id,
@@ -906,6 +920,7 @@ class InvoiceTimeService:
             template=template,
             project_name=project.name if project is not None else None,
             currency=invoice.currency_code,
+            rate_resolver=rate_resolver,
         )
         rebuilt_ids = {item.id for item in rebuilt}
         order: List[InvoiceItem] = []
@@ -1131,12 +1146,19 @@ class InvoiceTimeService:
         return {"line": line, "hours": hours, "prepaid_freed": freed}
 
     @staticmethod
-    def default_hours_rate(invoice: Invoice) -> Decimal:
-        """Hourly rate a hand-added hours line starts with: the invoice project's rate (or its client's)."""
+    def default_hours_rate(invoice: Invoice) -> Optional[Decimal]:
+        """Hourly rate a hand-added hours line starts with: the invoice project's rate (or its client's).
+
+        It is converted at the exchange rates the draft has: None when the one for this rate is not among them.
+        """
         from app.models import RateOverride
 
         try:
-            return Decimal(str(RateOverride.resolve_rate(invoice.project) or 0)).quantize(MONEY_PLACES)
+            project = invoice.project
+            rate, source = RateOverride.resolve_rate_with_source(project)
+            currency = (source == "client" and project.client_obj.currency_code) or project.effective_currency
+            rate = amount_if_known(rate, currency, invoice.currency_code, invoice.fx_rates)
+            return rate if rate is None else rate.quantize(MONEY_PLACES)
         except Exception:
             return Decimal("0.00")
 
@@ -1182,7 +1204,7 @@ class InvoiceTimeService:
         quantity = self.parse_amount(quantity, "quantity", minimum=Decimal("0"))
         price = self.parse_amount(unit_price, "unit_price", allow_empty=True)
         if price is None:
-            price = self.default_hours_rate(invoice) if hours else Decimal("0")
+            price = (self.default_hours_rate(invoice) if hours else None) or Decimal("0")
         item = InvoiceItem(
             invoice_id=invoice.id,
             description=description,
@@ -1435,6 +1457,7 @@ class InvoiceTimeService:
         the new entries used), ``warnings`` (hours of new lines that had no rate) and ``skipped``
         (entries left out because their prepaid hours are recorded on another invoice). The caller commits.
         """
+        from app.services.invoice_fx_service import InvoiceFx
         from app.utils.invoice_time_entry_items import group_key, resolve_entry_rate
         from app.utils.prepaid_hours import PrepaidHoursAllocator
 
@@ -1458,6 +1481,16 @@ class InvoiceTimeService:
                 "skipped": len(skipped),
             }
 
+        fx = InvoiceFx.for_draft(invoice, entries)
+        # The first entry of each time line: its group and rate say which entries join the line
+        first_entries = {}
+        for item in self._ordered_items(invoice):
+            line_entries = self._line_entries(item) if item.kind == LINE_KIND_TIME else []
+            if line_entries:
+                ordered = sorted((e for e, _h in line_entries), key=lambda e: (e.start_time or datetime.min, e.id))
+                first_entries[item] = ordered[0]
+        rate_of = fx.entry_rates([*entries, *first_entries.values()]) or resolve_entry_rate
+
         allocator = PrepaidHoursAllocator(
             client=invoice.client,
             invoice=invoice,
@@ -1471,21 +1504,14 @@ class InvoiceTimeService:
 
         layout = self._invoice_layout(invoice)
         lines: Dict[tuple, InvoiceItem] = {}
-        for item in self._ordered_items(invoice):
-            if item.kind != LINE_KIND_TIME:
-                continue
-            line_entries = self._line_entries(item)
-            if not line_entries:
-                continue
-            first = sorted((e for e, _h in line_entries), key=lambda e: (e.start_time or datetime.min, e.id))[0]
-            key = (group_key(layout, first), resolve_entry_rate(first).rate)
-            lines.setdefault(key, item)
+        for item, first in first_entries.items():
+            lines.setdefault((group_key(layout, first), rate_of(first).rate), item)
 
         added: Dict[int, Decimal] = {}
         leftovers = []
         for billed in to_bill:
             entry = billed.entry
-            item = lines.get((group_key(layout, entry), resolve_entry_rate(entry).rate))
+            item = lines.get((group_key(layout, entry), rate_of(entry).rate))
             if item is None:
                 leftovers.append(billed)
                 continue
@@ -1505,6 +1531,7 @@ class InvoiceTimeService:
                 invoice.line_template,
                 created_by=created_by,
                 remember=False,
+                fx=fx,
             )
             new_lines, warnings = len(built.items), built.warnings
         invoice.calculate_totals()

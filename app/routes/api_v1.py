@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation
 from uuid import uuid4
 
 from flask import Blueprint, Response, current_app, g, jsonify, request, send_file
+from marshmallow import ValidationError
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -58,20 +59,29 @@ from app.models import (
 )
 from app.models.time_entry import local_now
 from app.models.time_entry_approval import ApprovalStatus, TimeEntryApproval
+from app.schemas.exchange_rate_schema import ExchangeRateCreateSchema, ExchangeRateUpdateSchema
+from app.services.currency_service import MANUAL_SOURCE, CurrencyService
 from app.services.global_search_service import run_global_search
 from app.services.shared_report_service import SharedReportService
 from app.utils.api_auth import require_api_token
 from app.utils.api_responses import (
     error_response,
     forbidden_response,
+    handle_validation_error,
     not_found_response,
     paginated_response,
     success_response,
     validation_error_response,
 )
 from app.utils.error_handling import DEFAULT_CLIENT_ERROR, client_error_payload, client_error_response, safe_log
+from app.utils.invoice_currency import currency_totals_json
 from app.utils.quote_access import quote_list_scope_user_id
-from app.utils.scope_filter import apply_client_scope, apply_project_scope
+from app.utils.scope_filter import (
+    apply_client_scope,
+    apply_project_scope,
+    projects_with_hidden_rates,
+    user_can_see_personal_rates,
+)
 from app.utils.timezone import get_app_timezone, parse_local_datetime, utc_to_local
 
 api_v1_bp = Blueprint("api_v1", __name__, url_prefix="/api/v1")
@@ -761,6 +771,10 @@ def list_budget_alerts():
     if project_id:
         query = query.filter(BudgetAlert.project_id == project_id)
 
+    # An alert contains the amount for the hours on the project
+    hidden = projects_with_hidden_rates(g.api_user, BudgetAlert.get_project_ids())
+    query = query.filter(BudgetAlert.project_id.notin_(hidden))
+
     query = query.order_by(BudgetAlert.created_at.desc())
 
     pagination = query.paginate(page=page, per_page=per_page, error_out=False)
@@ -816,6 +830,8 @@ def acknowledge_budget_alert(alert_id):
     from sqlalchemy.orm import joinedload
 
     alert = BudgetAlert.query.options(joinedload(BudgetAlert.project)).filter_by(id=alert_id).first_or_404()
+    if not user_can_see_personal_rates(g.api_user, alert.project_id):
+        return forbidden_response("Access denied")
 
     alert.acknowledge(g.api_user.id)
     return jsonify({"message": "Alert acknowledged"})
@@ -2061,6 +2077,7 @@ def update_project_cost(cost_id):
     from decimal import Decimal as _Decimal
 
     from app.services.invoice_costs_service import InvoiceCostsService
+    from app.services.invoice_fx_service import ConversionError, ensure_billed_rate
 
     changes = {}
     if "amount" in data:
@@ -2079,6 +2096,10 @@ def update_project_cost(cost_id):
         return error_response(
             InvoiceCostsService.lock_message(cost, locked), status_code=409, error_code="cost_invoiced"
         )
+    try:
+        ensure_billed_rate(cost, data.get("currency_code", cost.currency_code))
+    except ConversionError as exc:
+        return error_response(exc.message, error_code=exc.code, status_code=409, details=exc.details)
     for field in ("description", "currency_code", "notes", "billable"):
         if field in data:
             setattr(cost, field, data[field])
@@ -2578,6 +2599,7 @@ def list_exchange_rates():
                     "rate": float(r.rate),
                     "date": r.date.isoformat(),
                     "source": r.source,
+                    "published_on": r.published_on.isoformat() if r.published_on else None,
                 }
                 for r in rates
             ]
@@ -2588,54 +2610,47 @@ def list_exchange_rates():
 @api_v1_bp.route("/exchange-rates", methods=["POST"])
 @require_api_token("admin:all")
 def create_exchange_rate():
-    data = request.get_json() or {}
-    required = ["base_code", "quote_code", "rate", "date"]
-    missing = [f for f in required if not data.get(f)]
-    if missing:
-        return jsonify({"error": f"Missing required fields: {', '.join(missing)}"}), 400
-    from decimal import Decimal
-
+    """Save an exchange rate. Currencies that are not listed yet are added."""
     try:
-        rate_val = Decimal(str(data["rate"]))
-    except Exception:
-        return jsonify({"error": "Invalid rate"}), 400
-    d = _parse_date(data["date"])
-    if not d:
-        return jsonify({"error": "Invalid date"}), 400
-    base_code = data["base_code"].upper()
-    quote_code = data["quote_code"].upper()
-    if not Currency.query.get(base_code) or not Currency.query.get(quote_code):
-        return jsonify({"error": "Base and quote currencies must exist before creating an exchange rate"}), 400
-    er = ExchangeRate(
-        base_code=base_code,
-        quote_code=quote_code,
-        rate=rate_val,
-        date=d,
-        source=data.get("source"),
+        data = ExchangeRateCreateSchema().load(request.get_json() or {})
+    except ValidationError as err:
+        return handle_validation_error(err)
+    result = CurrencyService.save_manual_rate(
+        data["base_code"],
+        data["quote_code"],
+        data["date"],
+        data["rate"],
+        confirmed=True,
+        source=data.get("source") or MANUAL_SOURCE,
     )
-    db.session.add(er)
+    if not result["success"]:
+        return _exchange_rate_refused(result)
     db.session.commit()
-    return jsonify({"message": "Exchange rate created successfully", "exchange_rate": {"id": er.id}}), 201
+    return jsonify({"message": "Exchange rate created successfully", "exchange_rate": {"id": result["rate"].id}}), 201
+
+
+def _exchange_rate_refused(result):
+    if result["error"] == "exists":
+        return error_response(result["message"], error_code="exchange_rate_exists", status_code=409)
+    return validation_error_response({result["field"]: [result["message"]]}, message=result["message"])
 
 
 @api_v1_bp.route("/exchange-rates/<int:rate_id>", methods=["PUT", "PATCH"])
 @require_api_token("admin:all")
 def update_exchange_rate(rate_id):
+    """Correct an exchange rate, which makes it an entered one: it wins over the rate of a bank."""
     er = ExchangeRate.query.get_or_404(rate_id)
-    data = request.get_json() or {}
-    if "rate" in data:
-        try:
-            from decimal import Decimal
-
-            er.rate = Decimal(str(data["rate"]))
-        except (ValueError, TypeError, InvalidOperation):
-            return validation_error_response({"rate": ["Invalid value."]}, message="Invalid rate")
-    if "date" in data:
-        d = _parse_date(data["date"])
-        if d:
-            er.date = d
-    if "source" in data:
-        er.source = data["source"]
+    try:
+        data = ExchangeRateUpdateSchema().load(request.get_json() or {})
+    except ValidationError as err:
+        return handle_validation_error(err)
+    if all(value is None for value in data.values()):
+        return validation_error_response(
+            {"rate": ["Missing value."]}, message="Send a rate, a date or a source to change."
+        )
+    result = CurrencyService.update_rate(er, data.get("rate"), data.get("date"), data.get("source"))
+    if not result["success"]:
+        return _exchange_rate_refused(result)
     db.session.commit()
     return jsonify({"message": "Exchange rate updated successfully"})
 
@@ -2959,8 +2974,10 @@ def delete_recurring_invoice(ri_id):
 def generate_from_recurring_invoice(ri_id):
     """Generate an invoice from a recurring template.
 
-    Pass ``{"force": true}`` to generate even when not due (manual generate).
+    Pass ``{"force": true}`` to generate even when not due (manual generate). 409 ``fx_rate_missing`` or
+    ``currency_missing`` when the hours cannot be converted into the currency of the invoice.
     """
+    from app.services.invoice_fx_service import ConversionError
     from app.utils.api_object_auth import api_user_is_admin, not_found
 
     ri = RecurringInvoice.query.get(ri_id)
@@ -2968,7 +2985,11 @@ def generate_from_recurring_invoice(ri_id):
         return not_found("Recurring invoice not found")
     data = request.get_json(silent=True) or {}
     force = bool(data.get("force", False))
-    invoice = ri.generate_invoice(force=force)
+    try:
+        invoice = ri.generate_invoice(force=force)
+    except ConversionError as exc:
+        db.session.rollback()
+        return error_response(exc.message, error_code=exc.code, status_code=409, details=exc.details)
     if not invoice:
         return jsonify({"message": "No invoice generated (not due yet or inactive)"}), 200
     db.session.commit()
@@ -3025,6 +3046,7 @@ def list_credit_notes():
                     "id": cn.id,
                     "invoice_id": cn.invoice_id,
                     "credit_number": cn.credit_number,
+                    "status": cn.status,
                     "amount": float(cn.amount),
                     "reason": cn.reason,
                     "created_by": cn.created_by,
@@ -3058,6 +3080,7 @@ def get_credit_note(cn_id):
                 "id": cn.id,
                 "invoice_id": cn.invoice_id,
                 "credit_number": cn.credit_number,
+                "status": cn.status,
                 "amount": float(cn.amount),
                 "reason": cn.reason,
                 "created_by": cn.created_by,
@@ -3070,7 +3093,7 @@ def get_credit_note(cn_id):
 @api_v1_bp.route("/credit-notes", methods=["POST"])
 @require_api_token("write:invoices")
 def create_credit_note():
-    """Create credit note"""
+    """Create a credit note: a draft, or issued at once with ``"issue": true``. Only an issued one reduces the debt."""
     from app.utils.api_object_auth import require_invoice_access
 
     data = request.get_json() or {}
@@ -3090,16 +3113,27 @@ def create_credit_note():
         amt = Decimal(str(data["amount"]))
     except Exception:
         return jsonify({"error": "Invalid amount"}), 400
-    from app.services.credit_note_service import CreditNoteService
+    from app.services.credit_note_service import CreditNoteError, CreditNoteService
 
-    cn = CreditNoteService.create_amount_credit(
-        inv,
-        g.api_user.id,
-        amt,
-        reason=data.get("reason"),
-        description=data.get("reason") or "Credit",
-        auto_issue=False,
-    )
+    issue = data.get("issue", False)
+    if not isinstance(issue, bool):
+        return validation_error_response({"issue": ["Must be true or false."]}, message="Invalid issue")
+    try:
+        amt = CreditNoteService.parse_amount(amt)
+    except CreditNoteError:
+        return validation_error_response({"amount": ["Invalid value."]}, message="Invalid amount")
+    try:
+        cn = CreditNoteService.create_amount_credit(
+            inv,
+            g.api_user.id,
+            amt,
+            reason=data.get("reason"),
+            description=data.get("reason") or "Credit",
+            auto_issue=issue,
+        )
+    except CreditNoteError as exc:
+        db.session.rollback()
+        return error_response(str(exc), error_code="credit_note_refused", status_code=400)
     return (
         jsonify(
             {
@@ -3108,6 +3142,7 @@ def create_credit_note():
                     "id": cn.id,
                     "invoice_id": cn.invoice_id,
                     "credit_number": cn.credit_number,
+                    "status": cn.status,
                     "amount": float(cn.amount),
                     "reason": cn.reason,
                     "created_by": cn.created_by,
@@ -3134,16 +3169,21 @@ def update_credit_note(cn_id):
     if err:
         return err
 
+    from decimal import Decimal
+
+    from app.services.credit_note_service import CreditNoteError, CreditNoteService
+
     data = request.get_json() or {}
-    if "reason" in data:
-        cn.reason = data["reason"]
     if "amount" in data:
         try:
-            from decimal import Decimal
-
-            cn.amount = Decimal(str(data["amount"]))
-        except (ValueError, TypeError, InvalidOperation):
+            CreditNoteService.change_amount(cn, Decimal(str(data["amount"])), actor_id=g.api_user.id)
+        except InvalidOperation:
             return validation_error_response({"amount": ["Invalid value."]}, message="Invalid amount")
+        except CreditNoteError as exc:
+            db.session.rollback()
+            return error_response(str(exc), error_code="credit_note_refused", status_code=400)
+    if "reason" in data:
+        cn.reason = data["reason"]
     db.session.commit()
     return jsonify({"message": "Credit note updated successfully"})
 
@@ -3163,7 +3203,13 @@ def delete_credit_note(cn_id):
     if err:
         return err
 
-    db.session.delete(cn)
+    from app.services.credit_note_service import CreditNoteError, CreditNoteService
+
+    try:
+        CreditNoteService.delete_credit_note(cn, actor_id=g.api_user.id)
+    except CreditNoteError as exc:
+        db.session.rollback()
+        return error_response(str(exc), error_code="credit_note_refused", status_code=400)
     db.session.commit()
     return jsonify({"message": "Credit note deleted successfully"})
 
@@ -3274,7 +3320,10 @@ def report_unbilled():
 @api_v1_bp.route("/reports/expenses", methods=["GET"])
 @require_api_token("read:reports")
 def report_expenses():
-    """Aggregate expenses by project, user, and category for a period."""
+    """Aggregate expenses by project, user, and category for a period.
+
+    Different currencies are not added up: then ``total_amount`` is null and ``by_currency`` has the amounts.
+    """
     if not g.api_user.is_admin:
         return forbidden_response("Admin access required for expenses report")
 
@@ -3296,54 +3345,15 @@ def report_expenses():
     category = request.args.get("category")
     status = request.args.get("status")
 
-    def _apply_filters(query):
-        query = query.filter(Expense.expense_date >= start, Expense.expense_date <= end)
-        if project_id:
-            query = query.filter(Expense.project_id == project_id)
-        if user_id:
-            query = query.filter(Expense.user_id == user_id)
-        if category:
-            query = query.filter(Expense.category == category)
-        if status:
-            query = query.filter(Expense.status == status)
-        return query
-
-    amount_expr = Expense.amount + func.coalesce(Expense.tax_amount, 0)
-
-    by_project_rows = (
-        _apply_filters(
-            db.session.query(
-                Expense.project_id,
-                func.sum(amount_expr).label("total_amount"),
-                func.count(Expense.id).label("count"),
-            )
-        )
-        .group_by(Expense.project_id)
-        .all()
-    )
-    by_user_rows = (
-        _apply_filters(
-            db.session.query(
-                Expense.user_id,
-                func.sum(amount_expr).label("total_amount"),
-                func.count(Expense.id).label("count"),
-            )
-        )
-        .group_by(Expense.user_id)
-        .all()
-    )
-    by_category_rows = (
-        _apply_filters(
-            db.session.query(
-                Expense.category,
-                func.sum(amount_expr).label("total_amount"),
-                func.count(Expense.id).label("count"),
-            )
-        )
-        .group_by(Expense.category)
-        .all()
-    )
-    grand_total = _apply_filters(db.session.query(func.sum(amount_expr), func.count(Expense.id))).first()
+    query = Expense.query.filter(Expense.expense_date >= start, Expense.expense_date <= end)
+    if project_id:
+        query = query.filter(Expense.project_id == project_id)
+    if user_id:
+        query = query.filter(Expense.user_id == user_id)
+    if category:
+        query = query.filter(Expense.category == category)
+    if status:
+        query = query.filter(Expense.status == status)
 
     return jsonify(
         {
@@ -3355,32 +3365,11 @@ def report_expenses():
                 "category": category,
                 "status": status,
             },
-            "total_amount": float(grand_total[0] or 0),
-            "count": int(grand_total[1] or 0),
-            "by_project": [
-                {
-                    "project_id": row.project_id,
-                    "total_amount": float(row.total_amount or 0),
-                    "count": int(row.count or 0),
-                }
-                for row in by_project_rows
-            ],
-            "by_user": [
-                {
-                    "user_id": row.user_id,
-                    "total_amount": float(row.total_amount or 0),
-                    "count": int(row.count or 0),
-                }
-                for row in by_user_rows
-            ],
-            "by_category": [
-                {
-                    "category": row.category,
-                    "total_amount": float(row.total_amount or 0),
-                    "count": int(row.count or 0),
-                }
-                for row in by_category_rows
-            ],
+            **currency_totals_json(Expense.get_totals_by_currency(query), ["total_amount"]),
+            "count": query.count(),
+            "by_project": Expense.get_totals_by(query, Expense.project_id),
+            "by_user": Expense.get_totals_by(query, Expense.user_id),
+            "by_category": Expense.get_totals_by(query, Expense.category),
         }
     )
 

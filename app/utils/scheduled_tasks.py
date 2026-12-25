@@ -18,9 +18,15 @@ from app.models import (
     User,
 )
 from app.services.integration_service import IntegrationService
+from app.services.invoice_fx_service import ConversionError
 from app.services.scheduled_report_service import ScheduledReportService
 from app.utils.budget_forecasting import check_budget_alerts
-from app.utils.email import send_overdue_invoice_notification, send_quote_expired_notification, send_weekly_summary
+from app.utils.email import (
+    send_overdue_invoice_notification,
+    send_quote_expired_notification,
+    send_recurring_invoice_waits_email,
+    send_weekly_summary,
+)
 from app.utils.scheduled_tasks_reminders import process_missed_clock_in, process_remind_to_log
 from app.utils.urls import external_url_context
 
@@ -278,9 +284,13 @@ def check_project_budget_alerts():
                     total_alerts_created += 1
                     logger.info(f"Created {alert_data['type']} alert for project {project.name}")
                     try:
+                        from app.utils.scope_filter import user_can_see_personal_rates
                         from app.utils.workflow_bridge import fire_budget_threshold_workflow
 
-                        fire_budget_threshold_workflow(project, alert_data)
+                        # The event goes to the project's owner and carries the amount
+                        owner = db.session.get(User, project.created_by) if project.created_by else None
+                        if user_can_see_personal_rates(owner, project.id):
+                            fire_budget_threshold_workflow(project, alert_data)
                     except Exception as wf_err:
                         logger.debug(f"Workflow budget_threshold trigger skipped: {wf_err}")
 
@@ -353,15 +363,22 @@ def generate_recurring_invoices():
                     continue
                 recurring = locked
 
-                # Check if we've reached the end date
-                if recurring.end_date and today > recurring.end_date:
+                # Every invoice due by the end date was made, also one that had to wait for an exchange rate
+                if recurring.is_over:
                     logger.info(f"Recurring invoice {recurring.id} has reached end date, deactivating")
                     recurring.is_active = False
                     db.session.commit()
                     continue
 
                 # Generate invoice
-                invoice = recurring.generate_invoice()
+                try:
+                    invoice = recurring.generate_invoice()
+                except ConversionError as exc:
+                    db.session.rollback()
+                    logger.warning("Recurring invoice %s waits: %s", recurring.id, exc.message)
+                    if recurring.next_run_date == today:
+                        send_recurring_invoice_waits_email(recurring, exc.message)
+                    continue
                 if invoice:
                     db.session.commit()
                     invoices_generated += 1
