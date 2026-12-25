@@ -171,6 +171,10 @@ class Config:
     LDAP_TLS_CA_CERT_FILE = os.environ.get("LDAP_TLS_CA_CERT_FILE", "")
     LDAP_TIMEOUT = int(os.environ.get("LDAP_TIMEOUT", "10"))
 
+    # Google OAuth client (Google Calendar connector reads these from app config)
+    GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID")
+    GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET")
+
     # OIDC settings (used when AUTH_METHOD is 'oidc', 'both', or 'all')
     OIDC_ISSUER = os.getenv("OIDC_ISSUER")  # e.g., https://login.microsoftonline.com/<tenant>/v2.0
     OIDC_CLIENT_ID = os.getenv("OIDC_CLIENT_ID")

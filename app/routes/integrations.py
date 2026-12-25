@@ -763,6 +763,9 @@ def manage_integration(provider):
     # Get current credentials for display (UI-safe: never include secrets).
     current_creds = {}
     secret_is_set = False
+    # Per-user OAuth providers: every user needs to know whether an admin configured the
+    # OAuth client (in settings or via env), without seeing the credentials themselves.
+    oauth_configured = bool(settings.get_integration_credentials(provider, include_secrets=False).get("client_id"))
     if current_user.is_admin:
         current_creds = settings.get_integration_credentials(provider, include_secrets=False)
         secret_field_by_provider = {
@@ -851,6 +854,7 @@ def manage_integration(provider):
         active_integration=active_integration,
         credentials=credentials,
         current_creds=current_creds,
+        oauth_configured=oauth_configured,
         secret_is_set=secret_is_set,
         display_name=display_name,
         description=description,
